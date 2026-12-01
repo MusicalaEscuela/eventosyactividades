@@ -9,6 +9,7 @@ import { calculateEventAttendance } from './evento-aforo-model.js?v=20261029-afo
 import { renderEventSheet, renderAttendanceSummary, printEventSheet } from './evento-ficha.js?v=20261030-preparacion-1';
 import { getWorkMinutes, workMinutes, formatWorkTime, workDurationReference, workDurationSummary } from './obras-duracion.js?v=20261028-apoyo-2';
 import { createAnnualSystem } from "./muestras-anual.js?v=20261028-apoyo-2";
+import { muestrasAgenda } from "./muestras-agenda.js?v=20261201-agenda";
 import { createTeacherAdmin } from "./docentes-admin.js?v=20261030-config-feedback-1";
 import { collectReusableContext, uniqueSuggestions } from "./eventos-context.js?v=20261017-personas";
 import { normalizarNombre } from "./docentes-model.js";
@@ -1386,6 +1387,34 @@ function calculateProgress() {
   return { done, total, percent: total ? Math.round((done / total) * 100) : 0, cancelledActivities };
 }
 
+function renderMuestrasAgenda(agenda) {
+  return `
+    <section class="panel muestras-agenda" aria-labelledby="muestrasAgendaTitle">
+      <div class="muestras-agenda-header">
+        <div>
+          <h3 id="muestrasAgendaTitle">${agenda.title}</h3>
+          <p>${escapeHtml(agenda.range)}</p>
+        </div>
+        <button type="button" class="btn btn-primary" data-copy-muestras-agenda>Copiar agenda</button>
+      </div>
+      <ol class="muestras-agenda-days">
+        ${agenda.days.map(day => `
+          <li>
+            <h4><time datetime="${day.date}">${escapeHtml(day.label)}</time></h4>
+            <ul>${day.items.map(item => `
+              <li>
+                <strong>${escapeHtml(item.title)}</strong>
+                ${item.time || item.until ? `<small>${escapeHtml([item.time, item.until].filter(Boolean).join(" · "))}</small>` : ""}
+              </li>`).join("")}</ul>
+          </li>`).join("")}
+      </ol>
+      <label class="muestras-agenda-copy" hidden>Copia el texto de la agenda
+        <textarea readonly rows="6"></textarea>
+      </label>
+      <span role="status" data-muestras-copy-status></span>
+    </section>`;
+}
+
 function renderDetail() {
   if (state.vistaPrincipal !== "eventos") return;
   if (!state.selectedEvent) {
@@ -1401,6 +1430,7 @@ function renderDetail() {
   pageTitle.textContent = state.selectedEvent.titulo || "Evento sin título";
 
   const evento = state.selectedEvent;
+  const agenda = evento.tipo === "Muestra de proceso" ? muestrasAgenda(evento, state.eventos) : null;
   const attendance = eventAttendance();
   const progress = calculateProgress();
   const tabs = [
@@ -1451,6 +1481,7 @@ function renderDetail() {
       </div>
     </section>
 
+    ${agenda ? renderMuestrasAgenda(agenda) : ""}
     ${evento.tipo === "Muestra de proceso" ? annualSystem.panel(eventPresentations()) : ""}
     <section class="panel teacher-admin-panel" id="teacherAdminPanel"></section>
     <section class="panel">
@@ -1479,6 +1510,20 @@ function renderDetail() {
     </section>
   `;
 
+  eventDetail.querySelector("[data-copy-muestras-agenda]")?.addEventListener("click", async event => {
+    const panel = event.currentTarget.closest(".muestras-agenda");
+    try {
+      await navigator.clipboard.writeText(agenda.text);
+      panel.querySelector("[data-muestras-copy-status]").textContent = "Agenda copiada.";
+    } catch {
+      const copy = panel.querySelector(".muestras-agenda-copy");
+      const field = copy.querySelector("textarea");
+      field.value = agenda.text;
+      copy.hidden = false;
+      field.focus();
+      field.select();
+    }
+  });
   eventDetail.querySelectorAll('[data-participant-filter]').forEach(input=>input.addEventListener('change',()=>{participantView()[input.dataset.participantFilter]=input.value;renderDetail();}));
   eventDetail.querySelectorAll('[data-participant-status]').forEach(button=>button.addEventListener('click',()=>{participantView().estado=button.dataset.participantStatus;renderDetail();}));
   eventDetail.querySelector('[data-participant-reset]')?.addEventListener('click',()=>{Object.assign(participantView(),{estado:'Todos',invitacion:'Todas'});renderDetail();});
