@@ -10,7 +10,8 @@ import { renderEventSheet, renderAttendanceSummary, printEventSheet } from './ev
 import { getWorkMinutes, workMinutes, formatWorkTime, workDurationReference, workDurationSummary } from './obras-duracion.js?v=20261028-apoyo-2';
 import { createAnnualSystem } from "./muestras-anual.js?v=20261028-apoyo-2";
 import { muestrasAgenda } from "./muestras-agenda.js?v=20261201-agenda";
-import { createTeacherAdmin } from "./docentes-admin.js?v=20261203-docentes";
+import { createTeacherAdmin } from "./docentes-admin.js?v=20261203-permanente";
+import { teacherOpeningDate } from "./docentes-ventana.js";
 import { collectReusableContext, uniqueSuggestions } from "./eventos-context.js?v=20261017-personas";
 import { normalizarNombre } from "./docentes-model.js";
 import { ACTIVITY_STATES, ACTIVITY_STATE_HELP, ACTIVITY_COLUMNS, ACTIVITY_RESPONSIBLE_GROUPS, normalizeActivityState } from "./actividades-model.js";
@@ -152,6 +153,7 @@ function reusableEventContext() {
 const annualView = $("#annualView");
 const annualSystem = createAnnualSystem({root: annualView, user: () => state.user, toast, onChange: () => renderDetail(), events: () => state.eventos});
 const teacherAdmin = createTeacherAdmin({ user: () => state.user, people: () => state.personas, teacherCandidates: docentesYaUsados, students: () => state.ripEstudiantes, annual: annualSystem, setModal, modalForm, modal, toast });
+const teacherSyncByEvent = new Map();
 
 const sampleRoutes = createSampleRoutes({user:()=>state.user,students:()=>state.ripEstudiantes,participants:()=>[...state.participantesRegistrados,...state.childData.muestras],event:()=>state.selectedEvent,setModal,modalForm,modal,toast,onChange:()=>{
   if(state.vistaPrincipal==='estudiantes')renderEstudiantes();else if(state.selectedEvent)renderDetail();
@@ -1269,6 +1271,16 @@ function listenChildren(eventId) {
         });
       syncDatalists();
       renderDetail();
+      if (child === 'muestras' && state.selectedEvent?.id === eventId) {
+        const event = state.selectedEvent;
+        const participants = state.childData.muestras;
+        const email = state.user?.email;
+        const sync = Promise.resolve(teacherSyncByEvent.get(eventId))
+          .then(() => email && state.user?.email === email && teacherAdmin.syncAssigned(event, participants))
+          .catch(error => toast(explicarError(error, 'No se pudieron actualizar las fichas docentes automáticas.')))
+          .finally(() => { if (teacherSyncByEvent.get(eventId) === sync) teacherSyncByEvent.delete(eventId); });
+        teacherSyncByEvent.set(eventId, sync);
+      }
     }, error => {
       if (state.selectedEventId !== eventId) return;
       state.childLoadErrors.add(child);
@@ -2925,6 +2937,14 @@ async function updateEventAndTeacherCall(eventId, data) {
   batch.update(doc(db, COLLECTION, eventId), data);
   if (catalog.exists()) {
     const publicChanges = Object.fromEntries(["titulo", "fechaInicio", "lugar"].filter(k => k in data).map(k => [k, data[k]]));
+    if (catalog.data().aperturaAutomatica && "fechaInicio" in data) {
+      const opening = teacherOpeningDate(data.fechaInicio);
+      publicChanges.aperturaAt = opening;
+      if (!opening) publicChanges.abierta = false;
+      if (opening && catalog.data().listadoAutomatico) {
+        publicChanges.cierreAt = new Date(data.fechaInicio + 'T23:59:00-05:00');
+      }
+    }
     if (["Realizado", "No realizado", "Archivado"].includes(data.estado)) publicChanges.abierta = false;
     batch.update(catalogRef, { ...publicChanges, updatedAt: serverTimestamp(), updatedBy: state.user.email });
   }

@@ -2,7 +2,8 @@ import { teacherWorks, normalizeTeacherWorks } from './docentes-obras.js?v=20261
 import { getWorkMinutes, workDurationReference } from './obras-duracion.js?v=20261016-tiempo-por-obra';
 import { buildEnsembleParticipationIndex, getEnsemblesForParticipantWork } from './ensambles-model.js?v=20261016-tiempo-por-obra';
 import { db, collection, doc, getDocFromServer, getDocsFromServer, onSnapshot, query, where, updateDoc, serverTimestamp, Timestamp, runTransaction } from './firebase-config.js?v=20261011-docentes';
-import { loadFicha, fichaUrl, teacherAgendaUrl, timestampMillis, canEditFicha } from './docentes-data.js?v=20261203-docentes';
+import { loadFicha, fichaUrl, permanentTeacherUrl, timestampMillis, canEditFicha } from './docentes-data.js?v=20261203-permanente';
+import { teacherOpeningDate } from './docentes-ventana.js';
 import { coincidenciasPresentacion, validarFichaParaConfirmar, muestraDesdeFicha, instruccionesDocentes, normalizarNombre, nombresPresentacion } from './docentes-model.js?v=20261028-guiado';
 import { buildTeacherOptions } from './eventos-context.js?v=20261017-personas';
 import { buildTeacherPreload, preloadMatchesPresentation, samePreload, planMissingPresentations } from './docentes-preload.js?v=20261203-docentes';
@@ -73,10 +74,15 @@ export function createTeacherAdmin({ user, people, teacherCandidates = people, s
     const candidates = previousFichas.docs.filter(snapshot => snapshot.data().docenteId === docenteId && !snapshot.data().revocada);
     const previousChildren = new Map(await Promise.all(candidates.map(async snapshot => [snapshot.id, await getDocsFromServer(collection(snapshot.ref, "presentaciones"))])));
     const newToken = randomToken();
+    const newAgendaToken = randomToken();
+    const accessRef = doc(db, 'accesosAgendaDocente', docenteId);
     const prepared = await runTransaction(db, async tx => {
-      const [currentCatalog, canonical, reservation, ...currentRows] = await Promise.all([
-        tx.get(catalogRef), tx.get(doc(db, 'eventos', context.id)), tx.get(reserveRef), ...participants.docs.map(snapshot => tx.get(snapshot.ref))
+      const [currentCatalog, canonical, reservation, access, ...currentRows] = await Promise.all([
+        tx.get(catalogRef), tx.get(doc(db, 'eventos', context.id)), tx.get(reserveRef), tx.get(accessRef), ...participants.docs.map(snapshot => tx.get(snapshot.ref))
       ]);
+      const agendaToken = access.data()?.token || newAgendaToken;
+      const agendaRef = doc(db, 'agendasPrivadasDocentes', agendaToken);
+      const agenda = await tx.get(agendaRef);
       if (!context.active()) throw Error('La muestra o la sesión cambió. Vuelve a abrir el panel.');
       if (!canonical.exists() || ['Realizado','No realizado','Archivado'].includes(canonical.data().estado)) throw Error('Este evento está cerrado. Sus enlaces existentes se conservan para consulta.');
       if (!currentCatalog.exists() || currentCatalog.data().docentes?.[docenteId] !== name) throw Error('Los docentes habilitados cambiaron. Vuelve a preparar la ficha.');
@@ -118,9 +124,11 @@ export function createTeacherAdmin({ user, people, teacherCandidates = people, s
         tx.update(fichaRef, { estudiantesPrecargados: preload.estudiantesPrecargados, ...(changed?{revision,cantidadPresentaciones:currentChildren.length+added.length,...(original.estado==='Enviado'?{estado:'Requiere ajustes'}:{})}:{}), updatedAt: serverTimestamp() });
       }
       if (!reservation.exists()) tx.set(reserveRef, { fichaToken: token, createdAt: serverTimestamp() });
+      if (!access.exists()) tx.set(accessRef, { token: agendaToken });
+      tx.set(agendaRef, { fichas: { ...agenda.data()?.fichas, [context.id]: token } });
       const marked = Array.isArray(currentCatalog.data().fichasPrivadasPreparadas) ? currentCatalog.data().fichasPrivadasPreparadas.filter(id => currentCatalog.data().docentes?.[id]) : [];
       tx.update(catalogRef, { fichasPrivadasPreparadas: [...new Set([...marked, docenteId])], updatedAt: serverTimestamp(), updatedBy: context.email });
-      return { token, name, created, added, pending, ...preload };
+      return { token, agendaToken, name, created, added, pending, ...preload };
     });
     const fichaRef = doc(db, 'fichasDocentes', prepared.token);
     const [savedFicha, savedReservation, savedCatalog, savedChildren] = await Promise.all([
@@ -181,27 +189,71 @@ export function createTeacherAdmin({ user, people, teacherCandidates = people, s
     try {
       const catalogs = await getDocsFromServer(collection(db, 'convocatoriasDocentes'));
       const related = catalogs.docs.filter(entry => entry.id !== context.id
-        && Object.hasOwn(entry.data().docentes || {}, docenteId) && canEditFicha(null, entry.data()));
+        && Object.hasOwn(entry.data().docentes || {}, docenteId)
+        && entry.data().abierta === true && timestampMillis(entry.data().cierreAt) > Date.now());
       const ids = [context.id, ...related.map(entry => entry.id)];
-      const tokens = [];
+      let agendaToken = '', count = 0;
       for (const id of ids) {
-        prepareMessage = `Actualizando estudiantes · muestra ${tokens.length + 1} de ${ids.length}…`; render();
+        prepareMessage = `Actualizando estudiantes · muestra ${count + 1} de ${ids.length}…`; render();
         const prepared = await prepareTeacher(docenteId, { ...context, id }, id === context.id ? expectedToken : '');
-        tokens.push(prepared.token);
+        agendaToken = prepared.agendaToken;
+        count++;
       }
       if (!context.active()) return;
-      prepareMessage = `Agenda privada lista · ${tokens.length} muestra(s) con sus estudiantes.`;
-      await copy(teacherAgendaUrl(tokens), context.active);
+      prepareMessage = `Enlace permanente listo · ${count} muestra(s) actualizadas.`;
+      await copy(permanentTeacherUrl(agendaToken), context.active);
     } catch (error) {
       if (context.active()) { prepareMessage = error.message; toast(error.message); }
     } finally {
       if (context.active()) { preparing = false; render(); }
     }
   }
+  async function syncAssigned(selected, participants) {
+    const email = user()?.email;
+    const opening = teacherOpeningDate(selected?.fechaInicio);
+    if (!email || selected?.tipo !== 'Muestra de proceso' || !opening
+      || !participants.some(row => row.docente?.trim())) return;
+    const id = selected.id;
+    const active = () => user()?.email === email;
+    const ref = doc(db, 'convocatoriasDocentes', id);
+    const catalog = await getDocFromServer(ref);
+    if (catalog.exists() && !catalog.data().listadoAutomatico) return;
+    const options = await buildTeacherOptions({
+      people: teacherCandidates(), participants, configured: catalog.data()?.docentes || {}
+    });
+    const teachers = Object.fromEntries(options.filter(option => option.assigned && !option.conflict)
+      .map(option => [option.id, option.name]));
+    if (!Object.keys(teachers).length || !active()) return;
+    const ids = await runTransaction(db, async tx => {
+      const [current, canonical] = await Promise.all([tx.get(ref), tx.get(doc(db, 'eventos', id))]);
+      if (!active() || !canonical.exists()) return [];
+      const source = canonical.data();
+      const saved = current.data();
+      if (['Realizado', 'No realizado', 'Archivado'].includes(source.estado)
+        || current.exists() && (!saved.listadoAutomatico || !saved.abierta)) return [];
+      const start = teacherOpeningDate(source.fechaInicio);
+      if (!start) return [];
+      const end = dateValue(`${source.fechaInicio}T23:59`);
+      if (end.toMillis() <= Date.now()) return [];
+      const docentes = { ...saved?.docentes, ...teachers };
+      if (!current.exists() || !samePreload(saved.docentes, docentes)) {
+        tx.set(ref, {
+          ...saved, eventoId: id, titulo: source.titulo || 'Muestra', fechaInicio: source.fechaInicio,
+          lugar: source.lugar || '', abierta: true, aperturaAutomatica: true, listadoAutomatico: true,
+          aperturaAt: Timestamp.fromDate(start), cierreAt: end, docentes,
+          updatedAt: serverTimestamp(), updatedBy: email
+        });
+      }
+      return Object.keys(teachers);
+    });
+    const prepared = await prepareMany(ids, { id, email, active });
+    if (prepared.failures.length && active()) toast(`Hay fichas pendientes en ${selected.titulo}. ${prepared.failures.join(' ')}`);
+  }
   function render() {
     if (!root?.isConnected) return;
-    const open = config?.abierta && timestampMillis(config.cierreAt) > Date.now() && !['Realizado','No realizado','Archivado'].includes(event.estado);
+    const open = canEditFicha(null, config) && !['Realizado','No realizado','Archivado'].includes(event.estado);
     const closedEvent = ['Realizado','No realizado','Archivado'].includes(event.estado);
+    const scheduled = config?.abierta && timestampMillis(config.aperturaAt) > Date.now() && !closedEvent;
     const enabled = Object.entries(config?.docentes || {});
     const listed = new Set();
     const card = (docenteId, name, ficha, enabledTeacher) => {
@@ -213,9 +265,9 @@ export function createTeacherAdmin({ user, people, teacherCandidates = people, s
     };
     const cards = enabled.map(([id, name]) => card(id, name, fichas.find(ficha => ficha.docenteId === id), true));
     fichas.filter(ficha => !listed.has(ficha.token)).forEach(ficha => cards.push(card(ficha.docenteId, ficha.docenteNombre, ficha, Boolean(config?.docentes?.[ficha.docenteId]))));
-    root.innerHTML = `<details ${opened ? 'open' : ''}><summary>Formato docentes · ${fichas.length} ficha${fichas.length === 1 ? '' : 's'} · ${open ? 'Inscripciones abiertas' : 'Inscripciones cerradas'}</summary>
+    root.innerHTML = `<details ${opened ? 'open' : ''}><summary>Formato docentes · ${fichas.length} ficha${fichas.length === 1 ? '' : 's'} · ${open ? 'Inscripciones abiertas' : scheduled ? 'Apertura programada' : 'Inscripciones cerradas'}</summary>
       <p class="muted">Copia la agenda privada de cada docente para compartir en un solo enlace sus muestras habilitadas y estudiantes asignados.</p>
-      <div class="actions"><button type="button" class="btn btn-primary" data-teacher-config ${preparing ? 'disabled' : ''}>Configurar inscripciones</button><button type="button" class="btn btn-light" data-prepare-all ${preparing || !enabled.length || closedEvent ? 'disabled' : ''}>Preparar fichas con estudiantes</button><button type="button" class="btn btn-light" data-teacher-link ${preparing ? 'disabled' : ''}>Copiar enlace general de esta muestra</button>${open ? `<button type="button" class="btn btn-light" data-teacher-close ${preparing ? 'disabled' : ''}>Cerrar inscripciones</button>` : ''}</div>
+      <div class="actions"><button type="button" class="btn btn-primary" data-teacher-config ${preparing ? 'disabled' : ''}>Configurar inscripciones</button><button type="button" class="btn btn-light" data-prepare-all ${preparing || !enabled.length || closedEvent ? 'disabled' : ''}>Preparar fichas con estudiantes</button><button type="button" class="btn btn-light" data-teacher-link ${preparing ? 'disabled' : ''}>Copiar enlace general de esta muestra</button>${open || scheduled ? `<button type="button" class="btn btn-light" data-teacher-close ${preparing ? 'disabled' : ''}>Cerrar inscripciones</button>` : ''}</div>
       ${error ? `<p role="alert">${esc(error)}</p>` : !ready ? '<p>Cargando…</p>' : ''}
       <p class="field-hint">${config ? `${Object.keys(config.docentes || {}).length} docentes habilitados · Cierre: ${new Date(timestampMillis(config.cierreAt)).toLocaleString('es-CO', {timeZone:'America/Bogota'})} (Bogotá)` : 'Configura los docentes y la fecha límite para abrir el formulario de esta muestra.'}</p>
       <p class="field-hint" role="status" aria-live="polite">${esc(prepareMessage)}</p>
@@ -257,7 +309,7 @@ export function createTeacherAdmin({ user, people, teacherCandidates = people, s
     const assigned = options.filter(p => p.assigned).length;
     setModal(`<h3>Inscripciones docentes · ${esc(selectedEvent.titulo)}</h3>
       <p class="field-hint">Sólo se publican el nombre de la muestra, su fecha, lugar y los nombres de docentes habilitados.</p>
-      <div class="form-grid"><label class="check-card wide"><input type="checkbox" name="abierta" ${previous?.abierta && !closedEvent ? 'checked' : ''} ${closedEvent ? 'disabled' : ''} />Abrir inscripciones</label><label class="wide">Fecha y hora de cierre (Bogotá)<input type="datetime-local" name="cierreAt" required value="${esc(deadline)}" /></label></div>
+      <div class="form-grid"><label class="check-card wide"><input type="checkbox" name="abierta" ${(!previous || previous.abierta) && !closedEvent ? 'checked' : ''} ${closedEvent ? 'disabled' : ''} />Habilitar inscripciones</label><label class="check-card wide"><input type="checkbox" name="aperturaAutomatica" ${previous?.aperturaAutomatica === false ? '' : 'checked'} />Abrir automáticamente un mes antes de la muestra</label><label class="wide">Fecha y hora de cierre (Bogotá)<input type="datetime-local" name="cierreAt" required value="${esc(deadline)}" /></label></div>
       ${closedEvent ? '<p>Este evento está cerrado. Cambia su estado antes de abrir inscripciones.</p>' : ''}
       <fieldset class="form-section"><legend>Docentes habilitados</legend>
         <p class="field-hint">Reutilizamos los docentes de los participantes, las fichas guardadas y los nombres ya usados. ${previous ? 'Se conserva tu selección anterior.' : 'Los docentes ya asignados a esta muestra aparecen seleccionados.'}</p>
@@ -309,16 +361,20 @@ export function createTeacherAdmin({ user, people, teacherCandidates = people, s
           if (ids.some(id => !options.find(p => p.id === id)?.hasFicha && matches.some(p => p.id !== id && p.hasFicha))) throw Error('Ese docente ya tiene una ficha con otro registro. Selecciona el nombre marcado como Ficha docente para conservar su enlace.');
         }
         const fecha = dateValue(fd.get('cierreAt')); const abierta = fd.has('abierta') && !closedEvent;
+        const aperturaAutomatica = fd.has('aperturaAutomatica');
         if (abierta && (!Object.keys(docentes).length || fecha.toMillis() <= Date.now())) throw Error('Selecciona al menos un docente y una fecha de cierre futura.');
         const ref = doc(db,'convocatoriasDocentes',eventId);
         await runTransaction(db, async tx => {
           const [current, canonical] = await Promise.all([tx.get(ref), tx.get(doc(db, 'eventos', eventId))]);
           if (!active()) throw Error('La configuración o la muestra cambió. Vuelve a abrir el formulario.');
-          if (current.exists() !== Boolean(previous) || !samePreload({docentes:current.data()?.docentes||{},abierta:current.data()?.abierta||false,cierre:timestampMillis(current.data()?.cierreAt)}, {docentes:previous?.docentes||{},abierta:previous?.abierta||false,cierre:timestampMillis(previous?.cierreAt)})) throw Error('La configuración cambió en otra ventana. Vuelve a abrirla para guardar.');
+          if (current.exists() !== Boolean(previous) || !samePreload({docentes:current.data()?.docentes||{},abierta:current.data()?.abierta||false,cierre:timestampMillis(current.data()?.cierreAt),apertura:timestampMillis(current.data()?.aperturaAt)}, {docentes:previous?.docentes||{},abierta:previous?.abierta||false,cierre:timestampMillis(previous?.cierreAt),apertura:timestampMillis(previous?.aperturaAt)})) throw Error('La configuración cambió en otra ventana. Vuelve a abrirla para guardar.');
           if (!canonical.exists() || abierta && ['Realizado','No realizado','Archivado'].includes(canonical.data().estado)) throw Error('Este evento ya está cerrado o no está disponible.');
           const latestEvent = canonical.data();
+          const opening = aperturaAutomatica ? teacherOpeningDate(latestEvent.fechaInicio) : null;
+          if (abierta && aperturaAutomatica && !opening) throw Error('Define la fecha de la muestra para programar su apertura.');
+          if (abierta && opening && fecha.toMillis() <= opening.getTime()) throw Error('La fecha de cierre debe ser posterior a la apertura.');
           const marked = Array.isArray(current.data()?.fichasPrivadasPreparadas) ? current.data().fichasPrivadasPreparadas.filter(id => docentes[id]) : [];
-          tx.set(ref,{...current.data(),eventoId:eventId,titulo:latestEvent.titulo || 'Muestra',fechaInicio:latestEvent.fechaInicio || '',lugar:latestEvent.lugar || '',abierta,cierreAt:fecha,docentes,fichasPrivadasPreparadas:marked,updatedAt:serverTimestamp(),updatedBy:user().email});
+          tx.set(ref,{...current.data(),eventoId:eventId,titulo:latestEvent.titulo || 'Muestra',fechaInicio:latestEvent.fechaInicio || '',lugar:latestEvent.lugar || '',abierta,aperturaAutomatica,listadoAutomatico:false,aperturaAt:opening ? Timestamp.fromDate(opening) : null,cierreAt:fecha,docentes,fichasPrivadasPreparadas:marked,updatedAt:serverTimestamp(),updatedBy:user().email});
         });
         configurationSaved = true;
         previous = {docentes, abierta, cierreAt:fecha};
@@ -364,7 +420,25 @@ export function createTeacherAdmin({ user, people, teacherCandidates = people, s
     if (!confirm('¿Generar un enlace privado nuevo? El anterior dejará de permitir consultar o editar esta ficha.')) return;
     try {
       const old=await loadFicha(token); const newToken=randomToken(); const oldRef=doc(db,'fichasDocentes',token);const newRef=doc(db,'fichasDocentes',newToken);const reserve=doc(db,'convocatoriasDocentes',old.ficha.eventoId,'reservas',old.ficha.docenteId);
-      await runTransaction(db,async tx=>{ const [current,booking,...items]=await Promise.all([tx.get(oldRef),tx.get(reserve),...old.presentaciones.map(p=>tx.get(doc(oldRef,'presentaciones',p.id)))]);if(!current.exists()||current.data().revocada||current.data().revision!==old.ficha.revision||booking.data()?.fichaToken!==token)throw Error('La ficha cambió. Recarga antes de recuperar el enlace.');tx.set(newRef,{...current.data(),revocada:false,updatedAt:serverTimestamp()});items.forEach((snap,i)=>{if(!snap.exists())throw Error('Una presentación cambió. Recarga la ficha.');tx.set(doc(newRef,'presentaciones',old.presentaciones[i].id),snap.data());});tx.update(oldRef,{revocada:true,updatedAt:serverTimestamp()});tx.update(reserve,{fichaToken:newToken});});
+      await runTransaction(db, async tx => {
+        const accessRef = doc(db, 'accesosAgendaDocente', old.ficha.docenteId);
+        const [current, booking, access, ...items] = await Promise.all([
+          tx.get(oldRef), tx.get(reserve), tx.get(accessRef),
+          ...old.presentaciones.map(p => tx.get(doc(oldRef, 'presentaciones', p.id)))
+        ]);
+        const agendaToken = access.data()?.token;
+        const agendaRef = agendaToken ? doc(db, 'agendasPrivadasDocentes', agendaToken) : null;
+        const agenda = agendaRef ? await tx.get(agendaRef) : null;
+        if (!current.exists() || current.data().revocada || current.data().revision !== old.ficha.revision || booking.data()?.fichaToken !== token) throw Error('La ficha cambió. Recarga antes de recuperar el enlace.');
+        tx.set(newRef, { ...current.data(), revocada: false, updatedAt: serverTimestamp() });
+        items.forEach((snap, i) => {
+          if (!snap.exists()) throw Error('Una presentación cambió. Recarga la ficha.');
+          tx.set(doc(newRef, 'presentaciones', old.presentaciones[i].id), snap.data());
+        });
+        tx.update(oldRef, { revocada: true, updatedAt: serverTimestamp() });
+        tx.update(reserve, { fichaToken: newToken });
+        if (agendaRef) tx.set(agendaRef, { fichas: { ...agenda.data()?.fichas, [old.ficha.eventoId]: newToken } });
+      });
       await loadFicha(newToken); await copy(fichaUrl(newToken)); toast('Nuevo enlace generado. El anterior quedó revocado.');await review(newToken);
     } catch(e){toast(e.message);}
   }
@@ -479,5 +553,5 @@ export function createTeacherAdmin({ user, people, teacherCandidates = people, s
     const saved=await getDocFromServer(fichaRef);if(saved.data()?.estado!=='Confirmado')throw Error('No pude verificar la confirmación.');
     const writes=await Promise.all(Object.values(confirmed).map(id=>getDocFromServer(doc(collectionRef,id))));if(writes.some(s=>!s.exists()))throw Error('No pude verificar todas las inscripciones.');
   }
-  return { mount, stop };
+  return { mount, stop, syncAssigned };
 }

@@ -16,9 +16,9 @@ function executionFields(data,index){
  return `<label>¿Cómo comienza?<select data-start-choice><option value="">Por definir</option>${starts.map(v=>option(v,v,start)).join('')}</select></label>${field('Detalle de inicio (necesario si eliges Otro)', 'inicio', detail,{textarea:true,placeholder:'Quién da la entrada, cuándo iniciar la pista…'})}<label>¿Necesita acompañamiento?<select data-support-choice>${['Por confirmar','Sí','No'].map(v=>option(v,v,no?'No':match?'Sí':'Por confirmar')).join('')}</select></label><label>Docente que acompañará<input data-support-teacher list="supportNames${index}" maxlength="160" value="${esc(match?.[1]||'')}" placeholder="Nombre del docente" /><datalist id="supportNames${index}">${[...new Set([...Object.values(state.convocatoria?.docentes||{}),state.ficha?.docenteNombre].filter(Boolean))].map(name=>`<option value="${esc(name)}"></option>`).join('')}</datalist></label><label>¿Cómo acompañará?<textarea data-support-role maxlength="1500" placeholder="Piano, segunda voz, entradas…">${esc(match?.[2]||(!no?accompaniment:''))}</textarea></label><input type="hidden" name="acompanamiento" value="${esc(accompaniment)}" />`;
 }
 import {
-  listConvocatorias, getConvocatoria, loadFicha, saveFicha, fichaUrl, teacherAgendaUrl,
+  listConvocatorias, getConvocatoria, loadFicha, saveFicha, fichaUrl, teacherAgendaUrl, permanentTeacherUrl, loadTeacherAgenda,
   canEditFicha, validateFichaInput, PRESENTACION_LIMITES
-} from './docentes-data.js?v=20261203-docentes';
+} from './docentes-data.js?v=20261203-permanente';
 import { normalizarNombre } from './docentes-model.js?v=20261028-guiado';
 
 const app = document.getElementById('docentesApp');
@@ -26,8 +26,11 @@ const storageKey = 'musicala.eventos.fichas-docentes.v1';
 const state = { convocatorias: [], convocatoria: null, ficha: null, token: null, revision: 0, busy: false, dirty: false, pendingRecovery: false, presentations: [], localLinks: readLocalLinks() };
 const agendaTokens = [...new Set((new URLSearchParams(location.hash.slice(1)).get('fichas') || '').split(','))]
   .filter(token => /^[a-f0-9]{64}$/.test(token));
-const privateUrl = () => agendaTokens.length ? teacherAgendaUrl(agendaTokens) : fichaUrl(state.token);
+const permanentAgenda = new URLSearchParams(location.hash.slice(1)).get('agenda');
+const hasAgenda = Boolean(permanentAgenda || agendaTokens.length);
+const privateUrl = () => permanentAgenda ? permanentTeacherUrl(permanentAgenda) : agendaTokens.length ? teacherAgendaUrl(agendaTokens) : fichaUrl(state.token);
 const keepPrivateLocation = token => {
+  if (permanentAgenda) return;
   const url = new URL(agendaTokens.length ? teacherAgendaUrl(agendaTokens) : fichaUrl(token));
   if (agendaTokens.length) url.hash = new URLSearchParams({ fichas: agendaTokens.join(','), ficha: token }).toString();
   history.replaceState(null, '', url);
@@ -413,6 +416,9 @@ function revealValidationError(error) {
 function readonlyReason() {
   if (state.ficha?.revocada) return 'Este enlace dejó de estar habilitado. Contacta a coordinación.';
   if (state.ficha?.estado === 'Confirmado') return 'Coordinación confirmó esta ficha. Puedes consultarla e imprimirla. Para corregirla, solicita a coordinación que la reabra.';
+  if (state.convocatoria?.abierta && timestampDate(state.convocatoria.aperturaAt) > new Date()) {
+    return `Las inscripciones abren el ${dateOnly(state.convocatoria.aperturaAt)}. Puedes consultar la ficha desde ahora.`;
+  }
   return 'Las inscripciones están cerradas para esta ficha. Puedes consultarla e imprimirla. Coordinación puede reabrirla si necesitas corregir algo.';
 }
 
@@ -429,7 +435,7 @@ function renderForm(savedMessage = '', showPrivateLink = false) {
     <p class="docentes-help">${deadline ? `${editable ? activeReopen ? 'Ficha reabierta' : 'Inscripciones abiertas' : 'Plazo de inscripción'} hasta ${esc(dateText(deadline))} (hora de Bogotá).` : 'Coordinación define el cierre de inscripciones.'}</p>
     <div id="windowNotice"${editable ? ' class="hidden"' : ' class="docentes-note" data-tone="warning"'}>${editable ? '' : esc(readonlyReason())}</div>
     ${ficha.comentarioCoordinacion ? `<div class="docentes-note" data-tone="warning"><p><strong>Comentario de coordinación</strong></p><p>${esc(ficha.comentarioCoordinacion).replace(/\n/g, '<br>')}</p></div>` : ''}
-    <div class="docentes-actions docentes-no-print"><button type="button" id="newFormBtn" class="btn btn-light">${agendaTokens.length ? 'Mis muestras' : 'Ver otras muestras'}</button><button type="button" id="printFichaBtn" class="btn btn-light">Imprimir ficha / PDF</button></div>
+    <div class="docentes-actions docentes-no-print"><button type="button" id="newFormBtn" class="btn btn-light">${hasAgenda ? 'Mis muestras' : 'Ver otras muestras'}</button><button type="button" id="printFichaBtn" class="btn btn-light">Imprimir ficha / PDF</button></div>
     <p class="docentes-print-only"><strong>Estado:</strong> ${esc(ficha.estado)}${ficha.updatedAt ? ` · Guardada: ${esc(dateText(ficha.updatedAt))}` : ''}</p>
   </section>${state.token ? renderPrivateLink(showPrivateLink) : ''}
   <form id="teacherForm" novalidate><fieldset id="editableFields">
@@ -568,7 +574,7 @@ function bindForm() {
   document.getElementById('newFormBtn')?.addEventListener('click', async () => {
     if (state.busy) return;
     if (state.dirty && !confirm('Hay cambios sin guardar. ¿Salir de esta ficha sin guardar esos cambios?')) return;
-    if (agendaTokens.length) {
+    if (hasAgenda) {
       state.dirty = false;
       history.replaceState(null, '', privateUrl());
       await openAgenda();
@@ -742,26 +748,40 @@ function navigateToToken(token) {
 async function openAgenda() {
   state.busy = true;
   app.innerHTML = `${brand}<section class="docentes-card" aria-live="polite"><p>Cargando tus muestras…</p></section>`;
-  const results = await Promise.allSettled(agendaTokens.map(async token => {
+  let entries;
+  try {
+    const agenda = permanentAgenda ? await loadTeacherAgenda(permanentAgenda) : null;
+    entries = agenda ? Object.entries(agenda.fichas || {}) : agendaTokens.map(token => ['', token]);
+  } catch (error) {
+    state.busy = false;
+    app.innerHTML = `${brand}<section class="docentes-card"><h2>No pudimos abrir tu agenda</h2><p role="alert">${esc(errorText(error))}</p><button type="button" class="btn btn-light" id="retryAgenda">Volver a intentar</button></section>${footer}`;
+    app.querySelector('#retryAgenda').onclick = openAgenda;
+    return;
+  }
+  const results = await Promise.allSettled(entries.map(async ([eventId, token]) => {
     const { ficha } = await loadFicha(token, { summary: true });
     const convocatoria = await getConvocatoria(ficha.eventoId);
     if (!convocatoria) throw Error('Muestra no disponible');
+    if (eventId && (ficha.eventoId !== eventId || !Object.hasOwn(convocatoria.docentes || {}, ficha.docenteId))) return null;
     return { token, ficha, convocatoria };
   }));
-  const rows = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
+  const rows = results.flatMap(result => result.status === 'fulfilled' && result.value ? [result.value] : [])
     .sort((a, b) => String(a.convocatoria.fechaInicio || '9999').localeCompare(String(b.convocatoria.fechaInicio || '9999')));
   state.busy = false;
   state.ficha = state.convocatoria = state.token = null;
   app.innerHTML = `${brand}<section class="docentes-card"><h2>Mis muestras</h2>
     ${rows.length ? `<p class="docentes-lead">${esc(rows[0].ficha.docenteNombre)}</p>` : ''}
+    ${!rows.length ? '<p>Aún no tienes muestras asignadas en esta agenda.</p>' : ''}
     ${rows.map(({token, ficha, convocatoria}) => {
       const names = [...new Set((ficha.estudiantesPrecargados || []).map(row => row.estudianteGrupo).filter(Boolean))];
+      const future = convocatoria.abierta && timestampDate(convocatoria.aperturaAt) > new Date() && !canEditFicha(ficha, convocatoria);
       return `<article class="docentes-agenda-item"><div><h3>${esc(convocatoria.titulo)}</h3>
         <p class="docentes-event-meta">${esc([dateOnly(convocatoria.fechaInicio), ficha.estado].filter(Boolean).join(' · '))}</p>
+        ${future ? `<p>Abre el ${esc(dateOnly(convocatoria.aperturaAt))}.</p>` : ''}
         ${names.length ? `<p>${esc(names.join(' · '))}</p>` : ''}</div>
         <button type="button" class="btn btn-primary" data-open-teacher-ficha="${token}">${canEditFicha(ficha, convocatoria) ? 'Abrir ficha' : 'Ver ficha'}</button></article>`;
     }).join('')}
-    ${rows.length < results.length ? '<p class="docentes-note" data-tone="warning">Hay fichas que no se pudieron abrir. Si el problema continúa, solicita el enlace vigente a coordinación.</p><button type="button" class="btn btn-light" id="retryAgenda">Volver a intentar</button>' : ''}
+    ${results.some(result => result.status === 'rejected') ? '<p class="docentes-note" data-tone="warning">Hay fichas que no se pudieron abrir. Si el problema continúa, solicita el enlace vigente a coordinación.</p><button type="button" class="btn btn-light" id="retryAgenda">Volver a intentar</button>' : ''}
     </section>${footer}`;
   app.querySelectorAll('[data-open-teacher-ficha]').forEach(button => button.onclick = () => {
     if (!state.busy) navigateToToken(button.dataset.openTeacherFicha);
@@ -788,7 +808,7 @@ async function openToken(token) {
     renderForm();
   } catch (error) {
     state.busy = false;
-    app.innerHTML = `${brand}<section class="docentes-card"><h2>No pudimos abrir esta ficha</h2><p class="docentes-note" data-tone="error">${esc(errorText(error))}</p><div class="docentes-actions"><button class="btn btn-primary" id="retryLoadFicha">Volver a intentar</button>${agendaTokens.length ? '<button type="button" class="btn btn-light" id="backToAgenda">Mis muestras</button>' : '<a class="btn btn-light" href="./docentes.html">Ver muestras disponibles</a>'}</div></section>${footer}`;
+    app.innerHTML = `${brand}<section class="docentes-card"><h2>No pudimos abrir esta ficha</h2><p class="docentes-note" data-tone="error">${esc(errorText(error))}</p><div class="docentes-actions"><button class="btn btn-primary" id="retryLoadFicha">Volver a intentar</button>${hasAgenda ? '<button type="button" class="btn btn-light" id="backToAgenda">Mis muestras</button>' : '<a class="btn btn-light" href="./docentes.html">Ver muestras disponibles</a>'}</div></section>${footer}`;
     document.getElementById('retryLoadFicha').addEventListener('click', () => openToken(token));
     document.getElementById('backToAgenda')?.addEventListener('click', () => {
       history.replaceState(null, '', privateUrl());
@@ -800,6 +820,7 @@ async function openToken(token) {
 async function initialize() {
   const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
   const token = hash.get('ficha');
+  if (permanentAgenda) { await openAgenda(); return; }
   if (token && (!agendaTokens.length || agendaTokens.includes(token))) { await openToken(token); return; }
   if (agendaTokens.length) { await openAgenda(); return; }
   try { state.convocatorias = await listConvocatorias(); renderStart(); }

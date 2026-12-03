@@ -45,7 +45,8 @@ export function timestampMillis(value) {
 export function canEditFicha(ficha, convocatoria, now = Date.now()) {
   if (ficha?.revocada || ficha?.estado === 'Confirmado') return false;
   return timestampMillis(ficha?.reabiertaHasta) > now ||
-    (convocatoria?.abierta === true && timestampMillis(convocatoria?.cierreAt) > now);
+    (convocatoria?.abierta === true && timestampMillis(convocatoria?.cierreAt) > now
+      && (!convocatoria.aperturaAt || timestampMillis(convocatoria.aperturaAt) <= now));
 }
 
 export function validateFichaInput(input) {
@@ -176,6 +177,19 @@ export function teacherAgendaUrl(tokens) {
   const url = new URL(fichaUrl(tokens[0]));
   url.hash = new URLSearchParams({ fichas: [...new Set(tokens)].join(',') }).toString();
   return url.href;
+}
+
+export function permanentTeacherUrl(token) {
+  const url = new URL(fichaUrl(token));
+  url.hash = `agenda=${token}`;
+  return url.href;
+}
+
+export async function loadTeacherAgenda(token) {
+  if (!TOKEN_RE.test(token || '')) throw error('enlace-invalido', 'El enlace privado no es válido.');
+  const snapshot = await getDocFromServer(doc(db, 'agendasPrivadasDocentes', token));
+  if (!snapshot.exists()) throw error('no-encontrada', 'No se encontró esta agenda.');
+  return snapshot.data();
 }
 
 function parentFields(normalized, revision) {

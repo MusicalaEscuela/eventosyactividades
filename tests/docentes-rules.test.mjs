@@ -153,6 +153,9 @@ catalog = { ...catalog, abierta: true, cierreAt: new Date(Date.now() - 60000) };
 await expect(set(catalogPath, catalog), 200, 'admin sets expired deadline');
 await expect(commit(initial(tokenD, parent('prof2'))), 403, 'expired deadline blocks new ficha');
 catalog = { ...catalog, cierreAt: new Date(Date.now() + 3600000) };
+await expect(set(catalogPath, { ...catalog, aperturaAt: new Date(Date.now() + 600000) }), 200, 'admin schedules opening');
+await expect(commit(initial(tokenD, parent('prof2'))), 403, 'scheduled date blocks early creation');
+catalog.aperturaAt = new Date(Date.now() - 600000);
 await expect(set(catalogPath, catalog), 200, 'admin opens test catalog');
 await expect(commit(initial(tokenD, parent('prof2', 20), Array.from({ length: 20 }, () => presentation()))), 200, 'maximum 20 presentation draft atomic create');
 let d = await read(parentPath(tokenD));
@@ -164,5 +167,14 @@ await expect(request('fichasDocentes', 'GET', editor), 200, 'existing coordinato
 await expect(request('fichasDocentes', 'GET', admin), 200, 'admin can review all fichas');
 await expect(set(`eventos/${id}-compat`, { titulo: 'Compatible' }, editor), 200, 'existing event editor rule compatible');
 await expect(set(`eventos/${id}-compat/muestras/antigua`, { estudianteGrupo: 'Anterior' }, editor), 200, 'existing participant editor rule compatible');
+
+const agendaPath = `agendasPrivadasDocentes/${testToken('agenda')}`;
+const accessPath = `accesosAgendaDocente/${id}`;
+await expect(set(accessPath, { token: testToken('agenda') }), 200, 'coordination creates private lookup');
+await expect(set(agendaPath, { fichas: { [eventId]: tokenD } }), 200, 'coordination creates permanent agenda');
+await expect(request(accessPath), 403, 'public cannot discover an agenda key by teacher ID');
+await expect(request('agendasPrivadasDocentes'), 403, 'permanent agenda collection cannot be listed');
+await expect(request(agendaPath), 200, 'holder can load permanent agenda');
+await expect(set(agendaPath, { fichas: {} }, 'externo@example.com'), 403, 'outsider cannot modify agenda');
 
 console.log('PASS: fichas docentes: catálogo mínimo, secreto no enumerable, reserva atómica única, cierre/plazo/evento, revisión, confirmación, revocación, límites y 20 presentaciones; reglas existentes compatibles.');

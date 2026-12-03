@@ -56,7 +56,9 @@ service cloud.firestore {
       return exists(event)
         && !(get(event).data.get('estado', '') in ['Realizado', 'No realizado', 'Archivado'])
         && (data.reabiertaHasta is timestamp && data.reabiertaHasta > request.time
-          || catalog.abierta == true && catalog.cierreAt is timestamp && catalog.cierreAt > request.time);
+          || catalog.abierta == true && catalog.cierreAt is timestamp && catalog.cierreAt > request.time
+            && (catalog.get('aperturaAt', null) == null
+              || catalog.aperturaAt is timestamp && catalog.aperturaAt <= request.time));
     }
 
     function docenteText(data, key, max) {
@@ -152,6 +154,15 @@ service cloud.firestore {
         && (!exists(docenteParentPath(token)) && parent.revision == 1
           || exists(docenteParentPath(token)) && get(docenteParentPath(token)).data.estado != 'Confirmado'
           && parent.revision == get(docenteParentPath(token)).data.revision + 1);
+    }
+
+    match /accesosAgendaDocente/{docenteId} {
+      allow get, create, update: if googleUser();
+    }
+
+    match /agendasPrivadasDocentes/{token} {
+      allow get: if validDocenteToken(token);
+      allow create, update: if googleUser() && validDocenteToken(token);
     }
 
     match /convocatoriasDocentes/{eventoId} {
