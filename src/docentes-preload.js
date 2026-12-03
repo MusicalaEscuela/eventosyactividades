@@ -45,12 +45,12 @@ function presentationFromInscription(row, docenteId, docenteNombre, index) {
 
 /** Only names assigned in this event determine the roster; no student directory is queried. */
 export function buildTeacherPreload({ eventoId, docenteId, docenteNombre, participants = [], initialize = true }) {
-  const index=buildEnsembleParticipationIndex(participants);
+  const ensembleIndex = buildEnsembleParticipationIndex(participants);
   const rows = participants.filter(row => normalizarNombre(row.docente) === normalizarNombre(docenteNombre));
   const estudiantesPrecargados = rows.map((row, index) => {
     let normalized;
     try {
-      normalized = validateFichaInput({ eventoId, docenteId, docenteNombre, estado: 'Borrador', presentaciones: [presentationFromInscription(row, docenteId, docenteNombre, index)] }).presentaciones[0];
+      normalized = validateFichaInput({ eventoId, docenteId, docenteNombre, estado: 'Borrador', presentaciones: [presentationFromInscription(row, docenteId, docenteNombre, ensembleIndex)] }).presentaciones[0];
     } catch (error) { throw Error(`${row.estudianteGrupo || `Inscripción ${index + 1}`}: ${error.message}`); }
     const { id, ...presentation } = normalized;
     const integrantesDetalle = Array.isArray(row.integrantes) ? row.integrantes.map(member => ({

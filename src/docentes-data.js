@@ -141,7 +141,7 @@ export async function getConvocatoria(eventoId) {
   return snapshot.exists() ? { id: snapshot.id, ...snapshot.data() } : null;
 }
 
-export async function loadFicha(token) {
+export async function loadFicha(token, { summary = false } = {}) {
   if (!TOKEN_RE.test(token || '')) throw error('enlace-invalido', 'El enlace privado de esta ficha no es válido.');
   try {
     const ref = doc(db, 'fichasDocentes', token);
@@ -149,6 +149,7 @@ export async function loadFicha(token) {
     if (!snapshot.exists()) throw error('no-encontrada', 'No se encontró esta ficha. Solicita un enlace nuevo a coordinación.');
     const ficha = snapshot.data();
     if (ficha.revocada) throw error('revocada', 'Este enlace fue reemplazado. Solicita el enlace nuevo a coordinación.');
+    if (summary) return { token, ficha };
     const children = await getDocsFromServer(collection(ref, 'presentaciones'));
     return { token, ficha, presentaciones: children.docs.map(d => ({ id: d.id, ...d.data() })).sort((a, b) => a.id.localeCompare(b.id)) };
   } catch (e) {
@@ -168,6 +169,12 @@ export function fichaUrl(token) {
   const url = new URL('docentes.html', window.location.href);
   url.search = '';
   url.hash = `ficha=${token}`;
+  return url.href;
+}
+
+export function teacherAgendaUrl(tokens) {
+  const url = new URL(fichaUrl(tokens[0]));
+  url.hash = new URLSearchParams({ fichas: [...new Set(tokens)].join(',') }).toString();
   return url.href;
 }
 

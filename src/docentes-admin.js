@@ -2,10 +2,10 @@ import { teacherWorks, normalizeTeacherWorks } from './docentes-obras.js?v=20261
 import { getWorkMinutes, workDurationReference } from './obras-duracion.js?v=20261016-tiempo-por-obra';
 import { buildEnsembleParticipationIndex, getEnsemblesForParticipantWork } from './ensambles-model.js?v=20261016-tiempo-por-obra';
 import { db, collection, doc, getDocFromServer, getDocsFromServer, onSnapshot, query, where, updateDoc, serverTimestamp, Timestamp, runTransaction } from './firebase-config.js?v=20261011-docentes';
-import { loadFicha, fichaUrl, timestampMillis } from './docentes-data.js?v=20261028-guiado';
+import { loadFicha, fichaUrl, teacherAgendaUrl, timestampMillis, canEditFicha } from './docentes-data.js?v=20261203-docentes';
 import { coincidenciasPresentacion, validarFichaParaConfirmar, muestraDesdeFicha, instruccionesDocentes, normalizarNombre, nombresPresentacion } from './docentes-model.js?v=20261028-guiado';
 import { buildTeacherOptions } from './eventos-context.js?v=20261017-personas';
-import { buildTeacherPreload, preloadMatchesPresentation, samePreload, planMissingPresentations } from './docentes-preload.js?v=20261028-guiado';
+import { buildTeacherPreload, preloadMatchesPresentation, samePreload, planMissingPresentations } from './docentes-preload.js?v=20261203-docentes';
 
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
 const camposInstruccion = { preparacion:'Preparación', entrada:'Entrada a escena', inicio:'Señal de inicio', acompanamiento:'Acompañamiento', cierre:'Cierre', observaciones:'Observaciones' };
@@ -174,6 +174,30 @@ export function createTeacherAdmin({ user, people, teacherCandidates = people, s
     } catch (error) { if (context.active()) { prepareMessage = error.message; toast(error.message); } }
     finally { if (context.active()) { preparing = false; render(); } }
   }
+  async function copyTeacherAgenda(docenteId, expectedToken) {
+    if (preparing) return;
+    const context = currentContext();
+    preparing = true; prepareMessage = 'Buscando las muestras habilitadas para este docente…'; render();
+    try {
+      const catalogs = await getDocsFromServer(collection(db, 'convocatoriasDocentes'));
+      const related = catalogs.docs.filter(entry => entry.id !== context.id
+        && Object.hasOwn(entry.data().docentes || {}, docenteId) && canEditFicha(null, entry.data()));
+      const ids = [context.id, ...related.map(entry => entry.id)];
+      const tokens = [];
+      for (const id of ids) {
+        prepareMessage = `Actualizando estudiantes · muestra ${tokens.length + 1} de ${ids.length}…`; render();
+        const prepared = await prepareTeacher(docenteId, { ...context, id }, id === context.id ? expectedToken : '');
+        tokens.push(prepared.token);
+      }
+      if (!context.active()) return;
+      prepareMessage = `Agenda privada lista · ${tokens.length} muestra(s) con sus estudiantes.`;
+      await copy(teacherAgendaUrl(tokens), context.active);
+    } catch (error) {
+      if (context.active()) { prepareMessage = error.message; toast(error.message); }
+    } finally {
+      if (context.active()) { preparing = false; render(); }
+    }
+  }
   function render() {
     if (!root?.isConnected) return;
     const open = config?.abierta && timestampMillis(config.cierreAt) > Date.now() && !['Realizado','No realizado','Archivado'].includes(event.estado);
@@ -184,13 +208,14 @@ export function createTeacherAdmin({ user, people, teacherCandidates = people, s
       if (ficha) listed.add(ficha.token);
       const details = ficha ? `${esc(ficha.estado)} · Asistirá: ${esc(ficha.asistencia)} · ${ficha.cantidadPresentaciones} presentación(es)${Array.isArray(ficha.estudiantesPrecargados) ? ` · ${ficha.estudiantesPrecargados.length} inscripción(es) en el listado` : ''}` : 'Enlace pendiente. Se cargarán los estudiantes y grupos ya asignados a este docente.';
       const prepare = enabledTeacher && !closedEvent ? `<button type="button" class="small-btn" data-prepare-teacher="${esc(docenteId)}" data-expected-token="${esc(ficha?.token || '')}" ${preparing ? 'disabled' : ''}>Preparar y copiar enlace privado</button>` : ficha ? `<button type="button" class="small-btn" data-ficha-link="${esc(ficha.token)}" ${preparing ? 'disabled' : ''}>Copiar enlace privado</button>` : '';
-      return `<article class="teacher-admin-card"><div><strong>${esc(name)}</strong><p>${details}</p>${!enabledTeacher ? '<p class="field-hint">Docente no habilitado actualmente; se conserva su ficha.</p>' : ''}</div><div class="actions">${ficha ? `<button type="button" class="small-btn" data-review-ficha="${esc(ficha.token)}" ${preparing ? 'disabled' : ''}>Revisar ficha</button>` : ''}${prepare}</div></article>`;
+      const agenda = enabledTeacher && !closedEvent ? `<button type="button" class="btn btn-primary" data-teacher-agenda="${esc(docenteId)}" data-expected-token="${esc(ficha?.token || '')}" ${preparing ? 'disabled' : ''}>Copiar agenda del docente</button>` : '';
+      return `<article class="teacher-admin-card"><div><strong>${esc(name)}</strong><p>${details}</p>${!enabledTeacher ? '<p class="field-hint">Docente no habilitado actualmente; se conserva su ficha.</p>' : ''}</div><div class="actions">${agenda}${ficha ? `<button type="button" class="small-btn" data-review-ficha="${esc(ficha.token)}" ${preparing ? 'disabled' : ''}>Revisar ficha</button>` : ''}${prepare}</div></article>`;
     };
     const cards = enabled.map(([id, name]) => card(id, name, fichas.find(ficha => ficha.docenteId === id), true));
     fichas.filter(ficha => !listed.has(ficha.token)).forEach(ficha => cards.push(card(ficha.docenteId, ficha.docenteNombre, ficha, Boolean(config?.docentes?.[ficha.docenteId]))));
     root.innerHTML = `<details ${opened ? 'open' : ''}><summary>Formato docentes · ${fichas.length} ficha${fichas.length === 1 ? '' : 's'} · ${open ? 'Inscripciones abiertas' : 'Inscripciones cerradas'}</summary>
-      <p class="muted">Comparte con cada docente su enlace privado con los estudiantes y grupos ya inscritos. Completan las indicaciones sin iniciar sesión; sus propuestas se revisan aquí.</p>
-      <div class="actions"><button type="button" class="btn btn-primary" data-teacher-config ${preparing ? 'disabled' : ''}>Configurar inscripciones</button><button type="button" class="btn btn-light" data-prepare-all ${preparing || !enabled.length || closedEvent ? 'disabled' : ''}>Preparar fichas con estudiantes</button><button type="button" class="btn btn-light" data-teacher-link ${preparing ? 'disabled' : ''}>Copiar enlace del formulario</button>${open ? `<button type="button" class="btn btn-light" data-teacher-close ${preparing ? 'disabled' : ''}>Cerrar inscripciones</button>` : ''}</div>
+      <p class="muted">Copia la agenda privada de cada docente para compartir en un solo enlace sus muestras habilitadas y estudiantes asignados.</p>
+      <div class="actions"><button type="button" class="btn btn-primary" data-teacher-config ${preparing ? 'disabled' : ''}>Configurar inscripciones</button><button type="button" class="btn btn-light" data-prepare-all ${preparing || !enabled.length || closedEvent ? 'disabled' : ''}>Preparar fichas con estudiantes</button><button type="button" class="btn btn-light" data-teacher-link ${preparing ? 'disabled' : ''}>Copiar enlace general de esta muestra</button>${open ? `<button type="button" class="btn btn-light" data-teacher-close ${preparing ? 'disabled' : ''}>Cerrar inscripciones</button>` : ''}</div>
       ${error ? `<p role="alert">${esc(error)}</p>` : !ready ? '<p>Cargando…</p>' : ''}
       <p class="field-hint">${config ? `${Object.keys(config.docentes || {}).length} docentes habilitados · Cierre: ${new Date(timestampMillis(config.cierreAt)).toLocaleString('es-CO', {timeZone:'America/Bogota'})} (Bogotá)` : 'Configura los docentes y la fecha límite para abrir el formulario de esta muestra.'}</p>
       <p class="field-hint" role="status" aria-live="polite">${esc(prepareMessage)}</p>
@@ -200,6 +225,7 @@ export function createTeacherAdmin({ user, people, teacherCandidates = people, s
     root.querySelector('[data-teacher-link]').onclick = () => copy(publicUrl());
     root.querySelector('[data-prepare-all]').onclick = prepareAll;
     root.querySelectorAll('[data-prepare-teacher]').forEach(button => button.onclick = () => preparePrivateLink(button.dataset.prepareTeacher, button.dataset.expectedToken));
+    root.querySelectorAll('[data-teacher-agenda]').forEach(button => button.onclick = () => copyTeacherAgenda(button.dataset.teacherAgenda, button.dataset.expectedToken));
     const close = root.querySelector('[data-teacher-close]');
     if (close) close.onclick = async () => { try { await updateDoc(doc(db, 'convocatoriasDocentes', event.id), { abierta:false, updatedAt:serverTimestamp(), updatedBy:user().email }); await getDocFromServer(doc(db,'convocatoriasDocentes',event.id)); toast('Inscripciones cerradas. Las fichas guardadas se conservan.'); } catch(e) { toast(e.message); } };
     root.querySelectorAll('[data-review-ficha]').forEach(b => b.onclick = () => review(b.dataset.reviewFicha));

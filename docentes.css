@@ -115,3 +115,20 @@
   .docentes-print-value { white-space: pre-wrap; overflow-wrap: anywhere; margin: 3px 0 0; color: #111; font-weight: 400; }
   .docentes-page label small, .docentes-help { display: none; }
 }
+
+.docentes-agenda-item {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px 24px;
+  padding: 16px;
+  margin-block: 12px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: #faf7ff;
+  overflow-wrap: anywhere;
+}
+.docentes-agenda-item h3,
+.docentes-agenda-item p { margin: 0 0 4px; }
+.docentes-agenda-item .btn { flex-shrink: 0; }

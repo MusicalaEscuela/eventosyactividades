@@ -16,14 +16,22 @@ function executionFields(data,index){
  return `<label>¿Cómo comienza?<select data-start-choice><option value="">Por definir</option>${starts.map(v=>option(v,v,start)).join('')}</select></label>${field('Detalle de inicio (necesario si eliges Otro)', 'inicio', detail,{textarea:true,placeholder:'Quién da la entrada, cuándo iniciar la pista…'})}<label>¿Necesita acompañamiento?<select data-support-choice>${['Por confirmar','Sí','No'].map(v=>option(v,v,no?'No':match?'Sí':'Por confirmar')).join('')}</select></label><label>Docente que acompañará<input data-support-teacher list="supportNames${index}" maxlength="160" value="${esc(match?.[1]||'')}" placeholder="Nombre del docente" /><datalist id="supportNames${index}">${[...new Set([...Object.values(state.convocatoria?.docentes||{}),state.ficha?.docenteNombre].filter(Boolean))].map(name=>`<option value="${esc(name)}"></option>`).join('')}</datalist></label><label>¿Cómo acompañará?<textarea data-support-role maxlength="1500" placeholder="Piano, segunda voz, entradas…">${esc(match?.[2]||(!no?accompaniment:''))}</textarea></label><input type="hidden" name="acompanamiento" value="${esc(accompaniment)}" />`;
 }
 import {
-  listConvocatorias, getConvocatoria, loadFicha, saveFicha, fichaUrl,
+  listConvocatorias, getConvocatoria, loadFicha, saveFicha, fichaUrl, teacherAgendaUrl,
   canEditFicha, validateFichaInput, PRESENTACION_LIMITES
-} from './docentes-data.js?v=20261028-guiado';
+} from './docentes-data.js?v=20261203-docentes';
 import { normalizarNombre } from './docentes-model.js?v=20261028-guiado';
 
 const app = document.getElementById('docentesApp');
 const storageKey = 'musicala.eventos.fichas-docentes.v1';
 const state = { convocatorias: [], convocatoria: null, ficha: null, token: null, revision: 0, busy: false, dirty: false, pendingRecovery: false, presentations: [], localLinks: readLocalLinks() };
+const agendaTokens = [...new Set((new URLSearchParams(location.hash.slice(1)).get('fichas') || '').split(','))]
+  .filter(token => /^[a-f0-9]{64}$/.test(token));
+const privateUrl = () => agendaTokens.length ? teacherAgendaUrl(agendaTokens) : fichaUrl(state.token);
+const keepPrivateLocation = token => {
+  const url = new URL(agendaTokens.length ? teacherAgendaUrl(agendaTokens) : fichaUrl(token));
+  if (agendaTokens.length) url.hash = new URLSearchParams({ fichas: agendaTokens.join(','), ficha: token }).toString();
+  history.replaceState(null, '', url);
+};
 const areas = [['musica', 'Música'], ['danza', 'Danza'], ['teatro', 'Teatro'], ['artes-plasticas', 'Artes plásticas']];
 const blankPresentation = () => ({ participacionEstado:'Por confirmar', obrasJson:'', inscripcionId:'', tipo: 'Individual', estudianteGrupo: '', integrantesTexto: '', areaArtisticaId: 'musica', instrumento: '', repertorio: '', duracionMin: '', cantidadObras: 1, recursos: '', materialUrl: '', preparacion: '', entrada: '', inicio: '', acompanamiento: '', cierre: '', observaciones: '' });
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
@@ -187,8 +195,9 @@ function assignRosterSources(presentations, previous = [], previousRoster = []) 
       const source = previousRoster[old._rosterIndex];
       rosterIndex = roster.findIndex(candidate => source?.inscripcionId ? candidate?.inscripcionId === source.inscripcionId : source && presentationKey(candidate) === presentationKey(source));
     }
-    if (rosterIndex < 0 || used.has(rosterIndex)) rosterIndex = roster.findIndex((source, sourceIndex) => !used.has(sourceIndex) && presentationKey(source) === presentationKey(row));
-    if (rosterIndex < 0) {
+    if (row.inscripcionId) rosterIndex = roster.findIndex((source, sourceIndex) => !used.has(sourceIndex) && source.inscripcionId === row.inscripcionId);
+    if (!row.inscripcionId && (rosterIndex < 0 || used.has(rosterIndex))) rosterIndex = roster.findIndex((source, sourceIndex) => !used.has(sourceIndex) && presentationKey(source) === presentationKey(row));
+    if (rosterIndex < 0 && !row.inscripcionId) {
       const key = presentationKey(row, false);
       const candidates = roster.map((source, sourceIndex) => ({ sourceIndex, key: presentationKey(source, false) })).filter(source => source.key === key);
       const matchingRows = presentations.filter(candidate => presentationKey(candidate, false) === key);
@@ -202,8 +211,10 @@ function assignRosterSources(presentations, previous = [], previousRoster = []) 
 
 function rosterHtml() {
   const roster = rosterRows();
-  if (!roster.length) return '';
-  return `<div class="docentes-roster docentes-no-print"><label>Estudiantes de esta muestra<select id="rosterStudentChoice"><option value="">Selecciona un estudiante o ensamble</option>${roster.map((row, index) => option(index, [row.estudianteGrupo || 'Participante', row.repertorio || 'Obra por completar', areas.find(([id]) => id === row.areaArtisticaId)?.[1]].filter(Boolean).join(' · '), '')).join('')}</select></label><button id="openRosterStudent" type="button" class="btn btn-light">Abrir estudiante</button><p id="rosterStatus" class="docentes-help" aria-live="polite">Esta lista fue preparada por coordinación para tu ficha. Si el estudiante ya está abajo, se abrirá su presentación.</p></div>`;
+  const loaded = new Set(state.presentations.map(row => row._rosterIndex));
+  const pending = roster.map((row, index) => ({row, index})).filter(item => !loaded.has(item.index));
+  if (!pending.length) return '';
+  return `<details class="docentes-disclosure docentes-no-print"><summary>Otras inscripciones asignadas (${pending.length})</summary><div class="docentes-roster"><label>Estudiantes de esta muestra<select id="rosterStudentChoice"><option value="">Selecciona un estudiante o ensamble</option>${pending.map(({row, index}) => option(index, [row.estudianteGrupo || 'Participante', row.repertorio].filter(Boolean).join(' · '), '')).join('')}</select></label><button id="openRosterStudent" type="button" class="btn btn-light">Abrir estudiante</button><p id="rosterStatus" class="docentes-help" aria-live="polite"></p></div></details>`;
 }
 
 function presentationSummary(data) {
@@ -236,7 +247,7 @@ function presentationHtml(data, index) {
     <summary><span class="docentes-summary-name">${index + 1}. <span data-presentation-title>${esc(data.estudianteGrupo || 'Nueva presentación')}</span></span><span class="docentes-summary-work" data-presentation-summary>${esc(presentationSummary(data))}</span><span data-instruction-warning class="docentes-summary-warning${missingInstructions ? '' : ' hidden'}">Completa preparación e inicio</span></summary>
     <div class="docentes-presentation-body">
       <div class="docentes-grid">
-        ${field('Estudiante o nombre del ensamble', 'estudianteGrupo', data.estudianteGrupo, { max: 180, wide: true, placeholder: 'Nombre completo o nombre del grupo' })}
+        ${source ? `<input type="hidden" name="estudianteGrupo" value="${esc(data.estudianteGrupo)}" />` : field('Estudiante o nombre del ensamble', 'estudianteGrupo', data.estudianteGrupo, { max: 180, wide: true, placeholder: 'Nombre completo o nombre del grupo' })}
         <label>Participación del estudiante<select name="participacionEstado">${['Por confirmar','Participará','No participará'].map(v=>option(v,v,data.participacionEstado||'Por confirmar')).join('')}</select></label>
         ${data.inscripcionId && Array.isArray(state.ficha?.estudiantesPrecargados) && !rosterRows().some(source=>source.inscripcionId===data.inscripcionId)?'<p class="docentes-note" data-tone="warning">Esta inscripción ya no figura en tu listado asignado. Puede haber cambiado de docente. Consulta a coordinación; no necesitas volver a completar su repertorio. Marca No participará en esta ficha si ya no te corresponde.</p>':''}
         <input type="hidden" name="inscripcionId" value="${esc(data.inscripcionId||source?.inscripcionId||'')}" /><input type="hidden" name="obrasJson" value="${esc(data.obrasJson||'')}" /><input type="hidden" name="repertorio" value="${esc(data.repertorio||'')}" /><input type="hidden" name="duracionMin" value="${esc(data.duracionMin||0)}" />
@@ -406,6 +417,7 @@ function readonlyReason() {
 }
 
 function renderForm(savedMessage = '', showPrivateLink = false) {
+  const expanded = [...app.querySelectorAll('[data-presentation][open]')].map(card => card.dataset.presentation);
   const ficha = state.ficha;
   const convocatoria = state.convocatoria;
   const editable = canEditFicha(ficha, convocatoria);
@@ -417,30 +429,33 @@ function renderForm(savedMessage = '', showPrivateLink = false) {
     <p class="docentes-help">${deadline ? `${editable ? activeReopen ? 'Ficha reabierta' : 'Inscripciones abiertas' : 'Plazo de inscripción'} hasta ${esc(dateText(deadline))} (hora de Bogotá).` : 'Coordinación define el cierre de inscripciones.'}</p>
     <div id="windowNotice"${editable ? ' class="hidden"' : ' class="docentes-note" data-tone="warning"'}>${editable ? '' : esc(readonlyReason())}</div>
     ${ficha.comentarioCoordinacion ? `<div class="docentes-note" data-tone="warning"><p><strong>Comentario de coordinación</strong></p><p>${esc(ficha.comentarioCoordinacion).replace(/\n/g, '<br>')}</p></div>` : ''}
-    <div class="docentes-actions docentes-no-print"><button type="button" id="newFormBtn" class="btn btn-light">Ver otras muestras</button><button type="button" id="printFichaBtn" class="btn btn-light">Imprimir ficha / PDF</button></div>
+    <div class="docentes-actions docentes-no-print"><button type="button" id="newFormBtn" class="btn btn-light">${agendaTokens.length ? 'Mis muestras' : 'Ver otras muestras'}</button><button type="button" id="printFichaBtn" class="btn btn-light">Imprimir ficha / PDF</button></div>
     <p class="docentes-print-only"><strong>Estado:</strong> ${esc(ficha.estado)}${ficha.updatedAt ? ` · Guardada: ${esc(dateText(ficha.updatedAt))}` : ''}</p>
   </section>${state.token ? renderPrivateLink(showPrivateLink) : ''}
   <form id="teacherForm" novalidate><fieldset id="editableFields">
-    <section class="docentes-card"><h2>1. Tu presencia</h2><div class="docentes-grid">
+    <section class="docentes-card"><div class="docentes-section-title"><h2>Estudiantes y presentaciones</h2><button type="button" id="addPresentationBtn" class="btn btn-light docentes-no-print">+ Agregar otro</button></div>
+      <div id="presentationsList">${state.presentations.map(presentationHtml).join('')}</div>
+      ${rosterHtml()}
+      <p id="presentationCount" class="docentes-help">${state.presentations.length} de 20 presentaciones</p>
+    </section>
+    <section class="docentes-card"><h2>Tu asistencia</h2><div class="docentes-grid">
       <label>¿Estarás presente en la muestra?<select name="asistencia">${['Por confirmar', 'Sí', 'No'].map(value => option(value, value, ficha.asistencia)).join('')}</select></label>
     </div><details class="docentes-disclosure" id="generalTeacherDetails"${ficha.asistencia === 'No' ? ' open' : ''}><summary>Indicaciones generales y apoyo</summary><div class="docentes-grid">
       ${field('Apoyo que se necesita si no estás', 'apoyo', ficha.apoyo, { textarea: true, placeholder: 'Quién puede acompañar y qué ayuda necesita el grupo.' })}
       ${field('Indicaciones generales de tu grupo', 'indicacionesGenerales', ficha.indicacionesGenerales, { textarea: true, max: 4000, placeholder: 'Llegada, vestuario u organización común a las presentaciones.' })}
     </div></details></section>
-    <section class="docentes-card"><div class="docentes-section-title"><h2>2. Estudiantes y presentaciones</h2><button type="button" id="addPresentationBtn" class="btn btn-light docentes-no-print">+ Agregar otro</button></div>
-      <p class="docentes-help">Abre un estudiante para revisar su obra y duración. Puedes guardar por partes y completar sólo los detalles que necesite su presentación.</p>
-      ${rosterHtml()}
-      <div id="presentationsList">${state.presentations.map(presentationHtml).join('')}</div>
-      <p id="presentationCount" class="docentes-help">${state.presentations.length} de 20 presentaciones</p>
-    </section>
   </fieldset><section class="docentes-savebar docentes-no-print" aria-label="Guardar formato"><p id="saveStatus" class="docentes-save-status" role="status" aria-live="polite" data-tone="${savedMessage ? 'success' : ''}">${esc(savedMessage || (editable ? state.token ? 'Ficha cargada desde el servidor. Puedes continuar llenándola.' : 'Aún no guardaste esta ficha. El enlace privado se crea al guardar.' : readonlyReason()))}</p><div id="saveErrorAction" class="hidden docentes-error-action"></div><div class="docentes-actions"><button type="button" id="saveDraftBtn" class="btn btn-light"${editable ? '' : ' disabled'}>Guardar borrador</button><button type="submit" id="submitFichaBtn" class="btn btn-primary"${editable ? '' : ' disabled'}>Enviar a coordinación</button></div><p class="docentes-help">Guardar borrador permite continuar después. Envía a coordinación cuando la ficha esté lista para revisar.</p></section></form>${footer}`;
   setEditable(editable);
   bindForm();
   updateAttendanceDetails();
+  for (const index of expanded) {
+    const card = app.querySelector(`[data-presentation="${index}"]`);
+    if (card) card.open = true;
+  }
 }
 
 function renderPrivateLink(open = false) {
-  return `<details class="docentes-card docentes-link-card docentes-no-print" id="privateLinkDetails"${open ? ' open' : ''}><summary>Tu enlace privado · Copiar o descargar</summary><div class="docentes-private-link-body"><p>Consérvalo para continuar desde otro dispositivo. <strong>Compártelo sólo con quien deba editar tu ficha.</strong></p><label>Enlace para volver a esta ficha<input id="privateLink" type="text" readonly value="${esc(fichaUrl(state.token))}" /></label><div class="docentes-actions"><button type="button" id="copyPrivateLink" class="btn btn-primary">Copiar enlace</button><button type="button" id="downloadPrivateLink" class="btn btn-light">Descargar enlace</button></div><p class="docentes-help" id="linkStatus" aria-live="polite">También lo recordamos en este navegador cuando el dispositivo lo permite.</p></div></details>`;
+  return `<details class="docentes-card docentes-link-card docentes-no-print" id="privateLinkDetails"${open ? ' open' : ''}><summary>Tu enlace privado · Copiar o descargar</summary><div class="docentes-private-link-body"><p>Consérvalo para continuar desde otro dispositivo. <strong>Compártelo sólo con quien deba editar tu ficha.</strong></p><label>Enlace para volver<input id="privateLink" type="text" readonly value="${esc(privateUrl())}" /></label><div class="docentes-actions"><button type="button" id="copyPrivateLink" class="btn btn-primary">Copiar enlace</button><button type="button" id="downloadPrivateLink" class="btn btn-light">Descargar enlace</button></div><p class="docentes-help" id="linkStatus" aria-live="polite">También lo recordamos en este navegador cuando el dispositivo lo permite.</p></div></details>`;
 }
 
 function setEditable(editable) {
@@ -553,6 +568,12 @@ function bindForm() {
   document.getElementById('newFormBtn')?.addEventListener('click', async () => {
     if (state.busy) return;
     if (state.dirty && !confirm('Hay cambios sin guardar. ¿Salir de esta ficha sin guardar esos cambios?')) return;
+    if (agendaTokens.length) {
+      state.dirty = false;
+      history.replaceState(null, '', privateUrl());
+      await openAgenda();
+      return;
+    }
     state.busy = true;
     document.getElementById('newFormBtn').disabled = true;
     try {
@@ -601,7 +622,7 @@ async function persist(estado,reviewed=false) {
     state.dirty = false;
     state.pendingRecovery = false;
     state.busy = false;
-    history.replaceState(null, '', `#ficha=${state.token}`);
+    keepPrivateLocation(state.token);
     rememberLink();
     renderForm(`${estado === 'Enviado' ? 'Enviado a coordinación' : 'Borrador guardado'} y confirmado por el servidor · ${dateText(saved.ficha.updatedAt || new Date())}.`, !payload.token);
     if (!payload.token) document.getElementById('privateLink')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
@@ -631,7 +652,7 @@ function handleCommittedError(error) {
   const committed = Boolean(error.tokenCommitted);
   state.token = error.tokenCommitted || error.tokenPossible;
   state.pendingRecovery = true;
-  history.replaceState(null, '', `#ficha=${state.token}`);
+  keepPrivateLocation(state.token);
   rememberLink();
   if (!document.getElementById('privateLink')) {
     document.getElementById('teacherForm').insertAdjacentHTML('beforebegin', renderPrivateLink(true));
@@ -675,7 +696,7 @@ async function copyLink() {
 }
 
 function downloadLink() {
-  const text = `Musicala · Enlace privado del formato docente\n\nMuestra: ${state.convocatoria.titulo}\nDocente: ${state.ficha.docenteNombre}\n\n${fichaUrl(state.token)}\n\nConserva este enlace para continuar tu ficha. Compártelo sólo con quien deba editarla.\n`;
+  const text = `Musicala · Enlace privado del formato docente\n\nDocente: ${state.ficha.docenteNombre}\n\n${privateUrl()}\n\nConserva este enlace para continuar. Compártelo sólo con quien deba editar.\n`;
   const url = URL.createObjectURL(new Blob([text], { type: 'text/plain;charset=utf-8' }));
   const anchor = document.createElement('a');
   anchor.href = url;
@@ -714,8 +735,38 @@ function printFicha() {
 function navigateToToken(token) {
   if (state.dirty && !confirm('Hay cambios sin guardar. ¿Abrir otra ficha sin guardar esos cambios?')) return;
   state.dirty = false;
-  history.replaceState(null, '', `#ficha=${token}`);
+  keepPrivateLocation(token);
   openToken(token);
+}
+
+async function openAgenda() {
+  state.busy = true;
+  app.innerHTML = `${brand}<section class="docentes-card" aria-live="polite"><p>Cargando tus muestras…</p></section>`;
+  const results = await Promise.allSettled(agendaTokens.map(async token => {
+    const { ficha } = await loadFicha(token, { summary: true });
+    const convocatoria = await getConvocatoria(ficha.eventoId);
+    if (!convocatoria) throw Error('Muestra no disponible');
+    return { token, ficha, convocatoria };
+  }));
+  const rows = results.flatMap(result => result.status === 'fulfilled' ? [result.value] : [])
+    .sort((a, b) => String(a.convocatoria.fechaInicio || '9999').localeCompare(String(b.convocatoria.fechaInicio || '9999')));
+  state.busy = false;
+  state.ficha = state.convocatoria = state.token = null;
+  app.innerHTML = `${brand}<section class="docentes-card"><h2>Mis muestras</h2>
+    ${rows.length ? `<p class="docentes-lead">${esc(rows[0].ficha.docenteNombre)}</p>` : ''}
+    ${rows.map(({token, ficha, convocatoria}) => {
+      const names = [...new Set((ficha.estudiantesPrecargados || []).map(row => row.estudianteGrupo).filter(Boolean))];
+      return `<article class="docentes-agenda-item"><div><h3>${esc(convocatoria.titulo)}</h3>
+        <p class="docentes-event-meta">${esc([dateOnly(convocatoria.fechaInicio), ficha.estado].filter(Boolean).join(' · '))}</p>
+        ${names.length ? `<p>${esc(names.join(' · '))}</p>` : ''}</div>
+        <button type="button" class="btn btn-primary" data-open-teacher-ficha="${token}">${canEditFicha(ficha, convocatoria) ? 'Abrir ficha' : 'Ver ficha'}</button></article>`;
+    }).join('')}
+    ${rows.length < results.length ? '<p class="docentes-note" data-tone="warning">Hay fichas que no se pudieron abrir. Si el problema continúa, solicita el enlace vigente a coordinación.</p><button type="button" class="btn btn-light" id="retryAgenda">Volver a intentar</button>' : ''}
+    </section>${footer}`;
+  app.querySelectorAll('[data-open-teacher-ficha]').forEach(button => button.onclick = () => {
+    if (!state.busy) navigateToToken(button.dataset.openTeacherFicha);
+  });
+  app.querySelector('#retryAgenda')?.addEventListener('click', openAgenda);
 }
 
 async function openToken(token) {
@@ -737,15 +788,20 @@ async function openToken(token) {
     renderForm();
   } catch (error) {
     state.busy = false;
-    app.innerHTML = `${brand}<section class="docentes-card"><h2>No pudimos abrir esta ficha</h2><p class="docentes-note" data-tone="error">${esc(errorText(error))}</p><div class="docentes-actions"><button class="btn btn-primary" id="retryLoadFicha">Volver a intentar</button><a class="btn btn-light" href="./docentes.html">Ver muestras disponibles</a></div></section>${footer}`;
+    app.innerHTML = `${brand}<section class="docentes-card"><h2>No pudimos abrir esta ficha</h2><p class="docentes-note" data-tone="error">${esc(errorText(error))}</p><div class="docentes-actions"><button class="btn btn-primary" id="retryLoadFicha">Volver a intentar</button>${agendaTokens.length ? '<button type="button" class="btn btn-light" id="backToAgenda">Mis muestras</button>' : '<a class="btn btn-light" href="./docentes.html">Ver muestras disponibles</a>'}</div></section>${footer}`;
     document.getElementById('retryLoadFicha').addEventListener('click', () => openToken(token));
+    document.getElementById('backToAgenda')?.addEventListener('click', () => {
+      history.replaceState(null, '', privateUrl());
+      openAgenda();
+    });
   }
 }
 
 async function initialize() {
   const hash = new URLSearchParams(location.hash.replace(/^#/, ''));
   const token = hash.get('ficha');
-  if (token) { await openToken(token); return; }
+  if (token && (!agendaTokens.length || agendaTokens.includes(token))) { await openToken(token); return; }
+  if (agendaTokens.length) { await openAgenda(); return; }
   try { state.convocatorias = await listConvocatorias(); renderStart(); }
   catch (error) {
     app.innerHTML = `${brand}<section class="docentes-card"><h2>No pudimos cargar las muestras</h2><p class="docentes-note" data-tone="error">${esc(errorText(error))}</p><div class="docentes-actions"><button id="retryCatalog" class="btn btn-primary">Volver a intentar</button></div></section>${renderLocalLinks()}${footer}`;
