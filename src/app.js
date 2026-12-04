@@ -8,8 +8,8 @@ import { createStagePlots } from './stage-plots.js?v=20261029-editor-1';
 import { calculateEventAttendance } from './evento-aforo-model.js?v=20261029-aforo-1';
 import { renderEventSheet, renderAttendanceSummary, printEventSheet } from './evento-ficha.js?v=20261030-preparacion-1';
 import { getWorkMinutes, workMinutes, formatWorkTime, workDurationReference, workDurationSummary } from './obras-duracion.js?v=20261028-apoyo-2';
-import { createAnnualSystem } from "./muestras-anual.js?v=20261028-apoyo-2";
-import { muestrasAgenda } from "./muestras-agenda.js?v=20261201-agenda";
+import { createAnnualSystem } from "./muestras-anual.js?v=20261204-fecha";
+import { muestrasAgenda } from "./muestras-agenda.js?v=20261204-fecha";
 import { createTeacherAdmin } from "./docentes-admin.js?v=20261203-permanente";
 import { teacherOpeningDate } from "./docentes-ventana.js";
 import { collectReusableContext, uniqueSuggestions } from "./eventos-context.js?v=20261017-personas";
@@ -1416,7 +1416,7 @@ function renderMuestrasAgenda(agenda) {
             <ul>${day.items.map(item => `
               <li>
                 <strong>${escapeHtml(item.title)}</strong>
-                ${item.time || item.until ? `<small>${escapeHtml([item.time, item.until].filter(Boolean).join(" · "))}</small>` : ""}
+                ${item.time ? `<small>${escapeHtml(item.time)}</small>` : ""}
               </li>`).join("")}</ul>
           </li>`).join("")}
       </ol>

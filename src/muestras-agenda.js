@@ -34,12 +34,8 @@ export function muestrasAgenda(selected, events) {
       && (!annual?.cicloId || !!annual.jornadaId);
   }).filter(event => validDate(event.fechaInicio)).map(event => {
     const start = event.fechaInicio;
-    const end = validDate(event.fechaFin) && event.fechaFin > start ? event.fechaFin : start;
     const title = String(event.titulo || "Muestra de proceso").replace(/^(.*?)Muestra[^·]*·\s*/iu, "$1").trim();
-    return {
-      start, end, title, time: event.horaInicio || "",
-      until: end === start ? "" : `Hasta el ${rangeLabel(end, end)}`
-    };
+    return { start, title, time: event.horaInicio || "" };
   });
   items.sort((a, b) => a.start.localeCompare(b.start)
     || (a.time || "99:99").localeCompare(b.time || "99:99")
@@ -53,14 +49,13 @@ export function muestrasAgenda(selected, events) {
     }
     days.at(-1).items.push(item);
   }
-  const end = items.reduce((latest, item) => item.end > latest ? item.end : latest, items[0].end);
-  const range = rangeLabel(items[0].start, end);
+  const range = rangeLabel(items[0].start, items.at(-1).start);
   const title = "Agenda de muestras";
   const text = [
     `${title} · Musicala\n${range}`,
     ...days.map(day => [
       day.label,
-      ...day.items.map(item => `• ${[item.time, item.title, item.until].filter(Boolean).join(" · ")}`)
+      ...day.items.map(item => `• ${[item.time, item.title].filter(Boolean).join(" · ")}`)
     ].join("\n"))
   ].join("\n\n");
   return { title, range, days, text };
