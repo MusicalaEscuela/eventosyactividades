@@ -9,7 +9,8 @@ import { calculateEventAttendance } from './evento-aforo-model.js?v=20261029-afo
 import { renderEventSheet, renderAttendanceSummary, printEventSheet } from './evento-ficha.js?v=20261030-preparacion-1';
 import { getWorkMinutes, workMinutes, formatWorkTime, workDurationReference, workDurationSummary } from './obras-duracion.js?v=20261028-apoyo-2';
 import { createAnnualSystem } from "./muestras-anual.js?v=20261204-fecha";
-import { muestrasAgenda } from "./muestras-agenda.js?v=20261204-fecha";
+import { muestrasAgenda } from "./muestras-agenda.js?v=20261205-musicalitos";
+import { eventTitle, isShowcase } from "./evento-titulo.js";
 import { createTeacherAdmin } from "./docentes-admin.js?v=20261203-permanente";
 import { teacherOpeningDate } from "./docentes-ventana.js";
 import { collectReusableContext, uniqueSuggestions } from "./eventos-context.js?v=20261017-personas";
@@ -1315,7 +1316,7 @@ function renderEventList() {
   }
   eventList.innerHTML = state.filteredEventos.map(evento => `
     <button class="event-card ${evento.id === state.selectedEventId ? "active" : ""}" data-event-id="${evento.id}">
-      <strong>${escapeHtml(evento.titulo || "Evento sin título")}</strong>
+      <strong>${escapeHtml(eventTitle(evento))}</strong>
       <div class="event-card-meta">
         ${badge(evento.estado)}
         <span class="badge neutral">${escapeHtml(evento.tipo || "Evento")}</span>
@@ -1439,10 +1440,10 @@ function renderDetail() {
 
   emptyState.classList.add("hidden");
   eventDetail.classList.remove("hidden");
-  pageTitle.textContent = state.selectedEvent.titulo || "Evento sin título";
+  pageTitle.textContent = eventTitle(state.selectedEvent);
 
   const evento = state.selectedEvent;
-  const agenda = evento.tipo === "Muestra de proceso" ? muestrasAgenda(evento, state.eventos) : null;
+  const agenda = isShowcase(evento) ? muestrasAgenda(evento, state.eventos) : null;
   const attendance = eventAttendance();
   const progress = calculateProgress();
   const tabs = [
@@ -1463,7 +1464,7 @@ function renderDetail() {
       <div class="hero-grid">
         <div>
           <p class="eyebrow">${escapeHtml(evento.tipo || "Evento")}</p>
-          <h3>${escapeHtml(evento.titulo || "Evento sin título")}</h3>
+          <h3>${escapeHtml(eventTitle(evento))}</h3>
           <div class="event-card-meta">
             ${badge(evento.estado)}
             <span class="badge neutral">Prioridad: ${escapeHtml(evento.prioridad || "Media")}</span>

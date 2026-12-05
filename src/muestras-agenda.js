@@ -1,3 +1,5 @@
+import { eventTitle, isShowcase } from "./evento-titulo.js";
+
 const dateFormat = new Intl.DateTimeFormat("es-CO", {
   weekday: "long", day: "numeric", month: "long", timeZone: "UTC"
 });
@@ -23,18 +25,21 @@ export function muestrasAgenda(selected, events) {
   const cycle = selected.sistemaAnual;
   const byCycle = cycle?.anio != null && cycle.cicloId != null;
   const month = validDate(selected.fechaInicio) ? selected.fechaInicio.slice(0, 7) : "";
+  const inCycle = annual => byCycle && String(annual?.anio) === String(cycle.anio)
+    && String(annual?.cicloId) === String(cycle.cicloId) && !!annual?.jornadaId;
+  const months = new Set([month, ...events.filter(event => inCycle(event.sistemaAnual)
+    && validDate(event.fechaInicio)).map(event => event.fechaInicio.slice(0, 7))]);
   const items = events.filter(event => {
-    if (event.tipo !== "Muestra de proceso" || ["Archivado", "No realizado"].includes(event.estado)) return false;
+    if (!isShowcase(event) || !validDate(event.fechaInicio) || ["Archivado", "No realizado"].includes(event.estado)) return false;
     const annual = event.sistemaAnual;
-    if (byCycle) {
-      return String(annual?.anio) === String(cycle.anio)
-        && String(annual?.cicloId) === String(cycle.cicloId) && !!annual?.jornadaId;
-    }
-    return !!month && validDate(event.fechaInicio) && event.fechaInicio.startsWith(month)
-      && (!annual?.cicloId || !!annual.jornadaId);
-  }).filter(event => validDate(event.fechaInicio)).map(event => {
+    if (annual?.cicloId) return byCycle ? inCycle(annual) : !!annual.jornadaId && months.has(event.fechaInicio.slice(0, 7));
+    return months.has(event.fechaInicio.slice(0, 7));
+  }).map(event => {
     const start = event.fechaInicio;
-    const title = String(event.titulo || "Muestra de proceso").replace(/^(.*?)Muestra[^·]*·\s*/iu, "$1").trim();
+    const label = String(event.titulo || "Muestra de proceso")
+      .replace(/^(.*?)Muestra[^·]*·\s*/iu, "$1")
+      .replace(/^(\P{L}*)Muestra de proceso de\s+/iu, "$1").trim();
+    const title = eventTitle(event, label);
     return { start, title, time: event.horaInicio || "" };
   });
   items.sort((a, b) => a.start.localeCompare(b.start)
