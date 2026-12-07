@@ -866,15 +866,19 @@ function renderPickerLista() {
       return `
         <label class="picker-row ${yaEsta ? "ya-inscrito" : ""}">
           <input type="checkbox" data-pick="${escapeHtml(clave)}" ${marcado ? "checked" : ""} ${yaEsta ? "disabled" : ""} />
+          <span class="picker-identidad">
           <span class="picker-nombre">${escapeHtml(est.nombre)}</span>
+          <span class="picker-etiquetas">
           <span class="badge ${NIVEL_BADGE[est.nivel]}">${escapeHtml(est.etiqueta)}</span>
           ${perfilArtistico(est)?`<span class="badge info">${escapeHtml([est.area,est.instrumento,est.programa].filter(Boolean).join(" · "))}</span>`:`<span class="badge warning">Por confirmar en RIP</span>`}
-          <span style="grid-column:1/-1">${sampleRoutes.summary(est,state.picker.areaId)}</span>
           ${artisticHistoryFor(est).length?`<span class="badge info">Historial de muestras: ${escapeHtml([...new Set(artisticHistoryFor(est).map(record=>annualSystem.areaName(record.area,record.area)))].join(" · "))}</span>`:""}
           ${!coincideConFiltroArtistico(est,state.picker.areaId,state.picker.modalidadId)?`<span class="badge warning">Área o modalidad por confirmar para esta muestra</span>`:""}
           ${yaEsta
             ? `<span class="badge info">Ya está en el evento</span>`
             : `<span class="badge ${previas ? "neutral" : "off"}">${previas ? `${previas} presentación${previas === 1 ? "" : "es"}` : "Nunca se ha presentado"}</span>`}
+          </span>
+          <span class="picker-ruta">${sampleRoutes.summary(est,state.picker.areaId)}</span>
+          </span>
         </label>`;
     }).join("")}`;
 }
