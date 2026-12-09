@@ -23,6 +23,8 @@ export const BANCO_REPERTORIO = [
   { titulo: "Ai se eu te pego", artista: "Michel Teló", genero: "Reggaetón" },
   { titulo: "21 Guns", artista: "Green Day", genero: "Rock" },
   { titulo: "Back in Black", artista: "AC/DC", genero: "Rock" },
+  { titulo: "Seven Nation Army", artista: "The White Stripes", genero: "Rock" },
+  { titulo: "Holiday", artista: "Green Day", genero: "Rock" },
   { titulo: "Bittersweet Symphony", artista: "The Verve", genero: "Rock" },
   { titulo: "Boys Don't Cry", artista: "The Cure", genero: "Rock" },
   { titulo: "Californication", artista: "Red Hot Chili Peppers", genero: "Rock" },
@@ -67,4 +69,18 @@ export function findRepertorio(titulo = "") {
   return BANCO_REPERTORIO.find(song =>
     song.titulo.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "") === key
   ) || null;
+}
+
+export function workCredit(row, work) {
+  const key = value => String(value || "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase().trim();
+  const stored = Array.isArray(row?.creditosObras) && row.creditosObras.find(entry => key(entry?.obra) === key(work));
+  if (stored) return { titulo: stored.titulo || work, artista: stored.artista || "" };
+  const parts = work.split(/\s+[-–—]\s+/);
+  if (parts.length === 2) {
+    const song = findRepertorio(parts[0]);
+    if (song && key(song.artista).replace(/[^a-z0-9]/g, "") === key(parts[1]).replace(/[^a-z0-9]/g, "")) {
+      return { titulo: parts[0], artista: song.artista };
+    }
+  }
+  return { titulo: work, artista: findRepertorio(work)?.artista || "" };
 }

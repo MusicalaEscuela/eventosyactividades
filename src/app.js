@@ -44,7 +44,7 @@ import {
   runTransaction
 } from "./firebase-config.js?v=20261011-docentes";
 
-import { BANCO_REPERTORIO, GENEROS, normalizeGenre, findRepertorio } from "./repertorio.js";
+import { BANCO_REPERTORIO, GENEROS, normalizeGenre, findRepertorio, workCredit } from "./repertorio.js?v=20261209-artista";
 
 import {
   ripSignIn,
@@ -1135,7 +1135,8 @@ function participantWorkCell(row, work, counts) {
   const time = row.areaArtisticaId === 'artes-plasticas' ? '' : `<span class="badge ${minutes === null ? 'warning' : 'neutral'}">${minutes === null ? 'Duración por definir' : `${escapeHtml(formatWorkTime(minutes))}`}</span>`;
   const apoyo = (row.apoyosObras||[]).find(item=>normalizarNombre(item.obra)===normalizarNombre(work)) || (source?.apoyosObras||[]).find(item=>normalizarNombre(item.obra)===normalizarNombre(work));
   const support=apoyo ? '<div class="field-hint"><strong>Apoyo docente: '+escapeHtml(apoyo.estado||'Por definir')+'</strong>'+(apoyo.docente?'<br>'+escapeHtml(apoyo.docente):'')+(apoyo.como?'<br>'+escapeHtml(apoyo.como):'')+'</div>' : '';
-  return `<div class="ensemble-work">${escapeHtml(work)} ${time}${repeated}${support}${shared}${action}</div>`;
+  const credit = workCredit(source || row, work);
+  return `<div class="ensemble-work"><strong>${escapeHtml(credit.titulo)}</strong>${credit.artista ? `<div class="field-hint">${escapeHtml(credit.artista)}</div>` : ""} ${time}${repeated}${support}${shared}${action}</div>`;
 }
 
 /* ============ Control de repertorio (que no se repitan obras) ============ */
@@ -1154,9 +1155,16 @@ function workGenre(row, work) {
  return entries.find(item=>normalizarNombre(item.obra)===normalizarNombre(work))?.genero || row.genero || 'Sin definir';
 }
 
-function campoObra(valor = "", minutos = null, genero = "Sin definir", apoyo = {}) {
-  return `<div class="obra-item">
-    <label>Obra / actividad<input name="repertorioItem" list="bancoRepertorio" value="${escapeHtml(valor)}" placeholder="Escribe la obra o elígela del banco" /></label>
+function workKeyFromEditor(item) {
+  const title = item.querySelector('[name="repertorioItem"]').value.trim();
+  return title && title === item.dataset.originalTitle ? item.dataset.workKey : title;
+}
+
+function campoObra(valor = "", minutos = null, genero = "Sin definir", apoyo = {}, row) {
+  const credit = workCredit(row, valor);
+  return `<div class="obra-item" data-work-key="${escapeHtml(valor)}" data-original-title="${escapeHtml(credit.titulo)}">
+    <label>Obra / actividad<input name="repertorioItem" list="bancoRepertorio" value="${escapeHtml(credit.titulo)}" placeholder="Escribe la obra o elígela del banco" /></label>
+    <label>Artista<input name="artistaObra" maxlength="180" value="${escapeHtml(credit.artista)}" placeholder="Artista o compositor" /></label>
     <label>Duración (min:seg)<input type="text" name="duracionObra" pattern="[0-9]+:[0-5][0-9]" value="${escapeHtml(formatWorkTime(minutos))}" placeholder="4:05" title="Minutos y segundos, por ejemplo 4:05" /></label><label>Género<select name="generoObra">${opcionesConSeleccion(listaParticipantes("generos", GENEROS), genero)}</select></label>
     <button type="button" class="ghost obra-quitar" title="Quitar obra" aria-label="Quitar obra">✕</button>
     <fieldset style="grid-column:1 / -1;border:1px solid #ddd7eb;border-radius:12px;padding:12px"><legend>Apoyo o acompañamiento docente para esta obra</legend><div class="form-grid"><label>¿Necesita apoyo?<select name="apoyoObraEstado">${opcionesConSeleccion(["Por definir", "Sí", "No"], apoyo.estado || "Por definir")}</select></label><label>Docente que acompañará<input name="apoyoObraDocente" list="docentesDisponibles" maxlength="160" value="${escapeHtml(apoyo.docente || '')}" placeholder="Elige o escribe el nombre" /></label><label class="wide">¿Cómo acompañará?<textarea name="apoyoObraComo" maxlength="1500" placeholder="Ej.: acompañamiento al piano, segunda voz, tocar guitarra o dar las entradas">${escapeHtml(apoyo.como || '')}</textarea></label></div><p class="field-hint">Indica el apoyo de esta canción. Si aún no está acordado, deja Por definir.</p></fieldset>
@@ -1541,9 +1549,13 @@ function renderDetail() {
       field.select();
     }
   });
+  eventDetail.querySelectorAll('[data-work-search]').forEach(input => input.addEventListener('input', () => {
+    participantView()[input.dataset.workSearch] = input.value;
+    eventDetail.querySelector('#tabContent').innerHTML = renderTabContent('muestras');
+  }));
   eventDetail.querySelectorAll('[data-participant-filter]').forEach(input=>input.addEventListener('change',()=>{participantView()[input.dataset.participantFilter]=input.value;renderDetail();}));
   eventDetail.querySelectorAll('[data-participant-status]').forEach(button=>button.addEventListener('click',()=>{participantView().estado=button.dataset.participantStatus;renderDetail();}));
-  eventDetail.querySelector('[data-participant-reset]')?.addEventListener('click',()=>{Object.assign(participantView(),{estado:'Todos',invitacion:'Todas'});renderDetail();});
+  eventDetail.querySelector('[data-participant-reset]')?.addEventListener('click',()=>{Object.assign(participantView(),{estado:'Todos',invitacion:'Todas',obra:'',artista:''});renderDetail();});
   $$("[data-tab]").forEach(btn => btn.addEventListener("click", () => {
     state.tab = btn.dataset.tab;
     renderDetail();
@@ -1627,7 +1639,7 @@ function prioridadClase(prioridad) {
 }
 
 function renderKanban(tab) {
-  const rows = state.childData[tab] || [];
+  const rows = tab === 'muestras' ? participantVisibleRows(state.childData.muestras) : state.childData[tab] || [];
   const columns = boardColumns(tab);
   const columnas = columns.map(col => ({
     ...col,
@@ -1681,15 +1693,21 @@ async function moveCard(tab, id, columnaId) {
 }
 
 const participantViews = new Map();
-function participantView(){const key=state.selectedEventId;if(!participantViews.has(key))participantViews.set(key,{estado:'Todos',invitacion:'Todas',orden:'estado'});return participantViews.get(key);}
+function participantView(){const key=state.selectedEventId;if(!participantViews.has(key))participantViews.set(key,{estado:'Todos',invitacion:'Todas',orden:'estado',obra:'',artista:''});return participantViews.get(key);}
 function participantControls(){
  const rows=state.childData.muestras||[],view=participantView();
  const statuses=[...new Set(['Confirmado','Pendiente','Cancelado',...rows.map(row=>row.estado||'Pendiente')])];
- return '<div class="participant-controls" style="margin:16px 0"><div class="form-grid"><label>Estado de participación<select data-participant-filter="estado">'+opcionesConSeleccion(['Todos',...statuses],view.estado)+'</select></label><label>Invitación<select data-participant-filter="invitacion">'+opcionesConSeleccion(['Todas','Pendiente','Enviada','Aceptada','Rechazada'],view.invitacion)+'</select></label><label>Ordenar por<select data-participant-filter="orden">'+[['estado','Estado y nombre'],['nombre','Nombre'],['registro','Orden de registro']].map(([value,label])=>'<option value="'+value+'" '+(view.orden===value?'selected':'')+'>'+label+'</option>').join('')+'</select></label></div><div style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0">'+statuses.filter(status=>rows.some(row=>(row.estado||'Pendiente')===status)).map(status=>'<button type="button" class="small-btn" data-participant-status="'+escapeHtml(status)+'" aria-pressed="'+(view.estado===status)+'">'+escapeHtml(status)+' ('+rows.filter(row=>(row.estado||'Pendiente')===status).length+')</button>').join('')+'<button type="button" class="small-btn" data-participant-reset>Ver todos ('+rows.length+')</button></div><p class="field-hint">Los contadores corresponden a inscripciones, incluidos ensambles. Estado de participación e invitación se consultan por separado. Los filtros no cambian los totales del evento.</p></div>';
+ return '<div class="participant-controls" style="margin:16px 0"><div class="form-grid"><label>Buscar obra<input type="search" data-work-search="obra" value="'+escapeHtml(view.obra)+'" /></label><label>Buscar artista<input type="search" data-work-search="artista" value="'+escapeHtml(view.artista)+'" /></label><label>Estado de participación<select data-participant-filter="estado">'+opcionesConSeleccion(['Todos',...statuses],view.estado)+'</select></label><label>Invitación<select data-participant-filter="invitacion">'+opcionesConSeleccion(['Todas','Pendiente','Enviada','Aceptada','Rechazada'],view.invitacion)+'</select></label><label>Ordenar por<select data-participant-filter="orden">'+[['estado','Estado y nombre'],['nombre','Nombre'],['registro','Orden de registro']].map(([value,label])=>'<option value="'+value+'" '+(view.orden===value?'selected':'')+'>'+label+'</option>').join('')+'</select></label></div><div style="display:flex;gap:8px;flex-wrap:wrap;margin:12px 0">'+statuses.filter(status=>rows.some(row=>(row.estado||'Pendiente')===status)).map(status=>'<button type="button" class="small-btn" data-participant-status="'+escapeHtml(status)+'" aria-pressed="'+(view.estado===status)+'">'+escapeHtml(status)+' ('+rows.filter(row=>(row.estado||'Pendiente')===status).length+')</button>').join('')+'<button type="button" class="small-btn" data-participant-reset>Ver todos ('+rows.length+')</button></div><p class="field-hint">Los contadores corresponden a inscripciones, incluidos ensambles. Estado de participación e invitación se consultan por separado. Los filtros no cambian los totales del evento.</p></div>';
 }
 function participantVisibleRows(rows){
  const view=participantView(),order=['Confirmado','Pendiente','En curso','Listo','Realizado','En riesgo','Bloqueado','Cancelado'];
- const selected=rows.filter(row=>(view.estado==='Todos'||(row.estado||'Pendiente')===view.estado)&&(view.invitacion==='Todas'||(row.invitacionEstado||'Pendiente')===view.invitacion));
+ const titleQuery = ripNorm(view.obra), artistQuery = ripNorm(view.artista);
+ const selected=rows.filter(row=>(view.estado==='Todos'||(row.estado||'Pendiente')===view.estado)&&(view.invitacion==='Todas'||(row.invitacionEstado||'Pendiente')===view.invitacion)
+   && ((!titleQuery && !artistQuery) || participantWorks(row).some(work => {
+     const groups = participantWorkEnsembles(row, work);
+     const credit = workCredit(groups.length === 1 ? groups[0] : row, work);
+     return ripNorm(credit.titulo).includes(titleQuery) && ripNorm(credit.artista).includes(artistQuery);
+   })));
  if(view.orden==='registro')return selected;
  return [...selected].sort((a,b)=>{const rank=status=>{const i=order.indexOf(status||'Pendiente');return i<0?order.length:i;};return (view.orden==='estado'?rank(a.estado)-rank(b.estado):0)||String(a.estudianteGrupo||'').localeCompare(String(b.estudianteGrupo||''),'es');});
 }
@@ -2092,7 +2110,7 @@ function openChildDialog(tab, row = null) {
       const group = modalForm.querySelector('[name="tipoParticipacion"]')?.value === 'Ensamble';
       const entries = [];
       modalForm.querySelectorAll('.obra-item').forEach(item => {
-        const work = item.querySelector('[name="repertorioItem"]').value.trim();
+        const work = workKeyFromEditor(item);
         const input = item.querySelector('[name="duracionObra"]');
         const hint = item.querySelector('.obra-tiempo-hint');
         input.closest('label').classList.toggle('hidden', exhibition);
@@ -2329,7 +2347,7 @@ function openChildDialog(tab, row = null) {
       refreshDurationContext();
       const caja = modalForm.querySelector("#avisoRepertorio");
       if (!caja) return;
-      const obras = [...obrasLista.querySelectorAll('[name="repertorioItem"]')].map(i => i.value.trim()).filter(Boolean);
+      const obras = [...obrasLista.querySelectorAll('.obra-item')].map(workKeyFromEditor).filter(Boolean);
       if (!obras.length) {
         caja.textContent = "Al elegir una obra del banco (Fest 2025) se completa el género automáticamente.";
         caja.className = "field-hint";
@@ -2363,7 +2381,10 @@ function openChildDialog(tab, row = null) {
     obrasLista.addEventListener("change", (e) => {
       // Al escoger una obra del banco de repertorio, se propone su género.
       const song = e.target.name === "repertorioItem" ? findRepertorio(e.target.value || "") : null;
-      const generoSelect = e.target.closest(".obra-item")?.querySelector('[name="generoObra"]');
+      const item = e.target.closest(".obra-item");
+      const artistInput = item?.querySelector('[name="artistaObra"]');
+      if (song && artistInput && !artistInput.value.trim()) artistInput.value = song.artista;
+      const generoSelect = item?.querySelector('[name="generoObra"]');
       if (song && generoSelect && generoSelect.value === "Sin definir") {
         if (![...generoSelect.options].some(option => option.value === song.genero)) {
           generoSelect.add(new Option(song.genero, song.genero));
@@ -2543,12 +2564,19 @@ function openChildDialog(tab, row = null) {
       data.tieneInvitados = formData.has("tieneInvitados") || cantidadInvitados > 0;
       data.invitadosCantidad = data.tieneInvitados ? cantidadInvitados : 0;
       if (formData.has("repertorioItem")) {
-      const obras = formData.getAll("repertorioItem").map(value => String(value).trim()).filter(Boolean);
+      const entries = [...modalForm.querySelectorAll('.obra-item')].map(item => ({
+        obra: workKeyFromEditor(item),
+        titulo: item.querySelector('[name="repertorioItem"]').value.trim(),
+        artista: item.querySelector('[name="artistaObra"]').value.trim()
+      })).filter(entry => entry.obra);
+      const obras = entries.map(entry => entry.obra);
+      data.creditosObras = entries;
       if (new Set(obras.map(normalizarNombre)).size !== obras.length) { toast('Cada obra debe aparecer una sola vez en esta inscripción.'); return; }
       data.repertorios = obras;
       // Texto unido para tablas, exportaciones y registros anteriores.
       data.repertorio = obras.join(" / ");
       delete data.repertorioItem;
+      delete data.artistaObra;
       }
       const seleccionados = formData.getAll("recursosSeleccionados").map(value => value.trim()).filter(Boolean);
       const otroRecurso = String(formData.get("recursoOtro") || "").trim();
@@ -2561,13 +2589,13 @@ function openChildDialog(tab, row = null) {
         const duplicate = state.childData.muestras.find(participant => participant.id !== row?.id && participantIsEnsemble(participant) && ensembleSignature(participant) === ensembleSignature(data));
         if (duplicate) { toast('Ya existe un ensamble con esas obras e integrantes. Abre su inscripción para editarla.'); return; }
       }
-      data.apoyosObras = [...modalForm.querySelectorAll('.obra-item')].map(item=>({obra:item.querySelector('[name="repertorioItem"]').value.trim(),estado:item.querySelector('[name="apoyoObraEstado"]').value,docente:item.querySelector('[name="apoyoObraDocente"]').value.trim(),como:item.querySelector('[name="apoyoObraComo"]').value.trim()})).filter(item=>item.obra);
+      data.apoyosObras = [...modalForm.querySelectorAll('.obra-item')].map(item=>({obra:workKeyFromEditor(item),estado:item.querySelector('[name="apoyoObraEstado"]').value,docente:item.querySelector('[name="apoyoObraDocente"]').value.trim(),como:item.querySelector('[name="apoyoObraComo"]').value.trim()})).filter(item=>item.obra);
       delete data.apoyoObraEstado;delete data.apoyoObraDocente;delete data.apoyoObraComo;
-      data.generosObras = [...modalForm.querySelectorAll('.obra-item')].map(item=>({obra:item.querySelector('[name="repertorioItem"]').value.trim(),genero:item.querySelector('[name="generoObra"]').value})).filter(item=>item.obra);
+      data.generosObras = [...modalForm.querySelectorAll('.obra-item')].map(item=>({obra:workKeyFromEditor(item),genero:item.querySelector('[name="generoObra"]').value})).filter(item=>item.obra);
       const genres=[...new Set(data.generosObras.map(item=>item.genero))];data.genero=genres.length===1?genres[0]:'Sin definir';delete data.generoObra;
       data.duracionPorObra = true;
       data.duracionesObras = [...modalForm.querySelectorAll('.obra-item')].map(item => ({
-        obra: item.querySelector('[name="repertorioItem"]').value.trim(),
+        obra: workKeyFromEditor(item),
         minutos: item.querySelector('[name="duracionObra"]').dataset.sharedKey ? null : workMinutes(item.querySelector('[name="duracionObra"]').value)
       })).filter(entry => entry.obra);
       sharedDurationChanges.clear();
@@ -2576,7 +2604,7 @@ function openChildDialog(tab, row = null) {
         if (!input.dataset.sharedGroup || input.value === input.dataset.sharedInitial) return;
         const groupId = input.dataset.sharedGroup;
         if (!sharedDurationChanges.has(groupId)) sharedDurationChanges.set(groupId, []);
-        sharedDurationChanges.get(groupId).push({ obra: item.querySelector('[name="repertorioItem"]').value.trim(), minutos: workMinutes(input.value), anterior: workMinutes(input.dataset.sharedInitial) });
+        sharedDurationChanges.get(groupId).push({ obra: workKeyFromEditor(item), minutos: workMinutes(input.value), anterior: workMinutes(input.dataset.sharedInitial) });
       });
       const duration = draftDuration(data);
       if (row && !row.duracionPorObra && row.duracionMin != null) data.duracionAnteriorMin = row.duracionMin;
@@ -2786,7 +2814,7 @@ function childForm(tab, row = {}) {
         <label>Docente<select name="docente" id="participantTeacherSelect">${participantTeacherOptions(row.docente || '', participantTeacherHistoryFor(row))}</select><span class="field-hint">Elige un docente ya registrado. Para añadir uno nuevo, usa Base de personas.</span></label>
         <div class="wide participant-teacher-history" id="participantTeacherHistory" data-event-id="${escapeHtml(state.selectedEventId)}" data-participant-id="${escapeHtml(row.id || '')}" data-ensemble="${participantIsEnsemble(row)}"></div>
         <div class="wide"><p>Repertorio / actividad (una o varias obras)</p>
-          <div id="obrasLista">${(editorWorks.length ? editorWorks : [""]).map(o => campoObra(o, getWorkMinutes(row, o), workGenre(row, o), (row.apoyosObras || []).find(item=>normalizarNombre(item.obra)===normalizarNombre(o)) || {})).join("")}</div>
+          <div id="obrasLista">${(editorWorks.length ? editorWorks : [""]).map(o => campoObra(o, getWorkMinutes(row, o), workGenre(row, o), (row.apoyosObras || []).find(item=>normalizarNombre(item.obra)===normalizarNombre(o)) || {}, row)).join("")}</div>
           <button type="button" class="ghost" id="agregarObra" style="align-self:flex-start;">+ Agregar otra obra</button>
           <datalist id="bancoRepertorio">${BANCO_REPERTORIO.map(song => `<option value="${escapeHtml(song.titulo)}">${escapeHtml(song.artista)}</option>`).join("")}</datalist>
           <span class="field-hint" id="avisoRepertorio">Al elegir una obra del banco (Fest 2025) se completa el género automáticamente.</span>
