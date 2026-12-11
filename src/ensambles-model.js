@@ -14,6 +14,39 @@ function cleanMember(member) {
   return source ? { ...source, nombre: text(source.nombre || source.name), instrumento: instrument(source.instrumento), studentId: text(source.studentId), participanteId: text(source.participanteId) } : null;
 }
 
+/** Suggests a role from registrations without changing the saved history. */
+export function suggestedEnsembleInstrument(candidate, registrations, { events = [], excludeId = '', eventId: currentEventId = '' } = {}) {
+  const name = normalizarNombre(candidate.nombre);
+  const currentInstrument = instrument(candidate.instrumento);
+  const dates = new Map(events.map(event => [event.id, text(event.fechaInicio)]));
+  const history = [];
+  const knownIds = new Set(candidate.studentId ? [candidate.studentId] : []);
+  for (const row of rows(registrations)) {
+    const group = ensemble(row);
+    const id = text(row.muestraId || row.id);
+    const event = text(row.eventoId || row.eventId);
+    const people = group ? rows(row.integrantes).map(cleanMember) : [cleanMember({ ...row, nombre: row.estudianteGrupo || row.nombre, participanteId: id })];
+    for (const person of people) {
+      if (!person) continue;
+      const sameName = !!name && normalizarNombre(person.nombre) === name;
+      if (sameName && person.studentId) knownIds.add(person.studentId);
+      const linked = !!candidate.participanteId && event === currentEventId && person.participanteId === candidate.participanteId;
+      const sameId = !!candidate.studentId && person.studentId === candidate.studentId;
+      if ((!linked && !sameId && !sameName) || cancelled(row) || (excludeId && id === excludeId && event === currentEventId) || !person.instrumento) continue;
+      const saved = row.updatedAt || row.createdAt;
+      const updated = typeof saved?.toMillis === 'function' ? saved.toMillis() : Number(saved?.seconds || 0) * 1000;
+      history.push({ person, linked, sameId, sameName, group, date: dates.get(event) || '', updated });
+    }
+  }
+  const matches = history.filter(entry => {
+    if (entry.linked || entry.sameId) return true;
+    if (!entry.sameName || knownIds.size > 1) return false;
+    return !candidate.studentId || !entry.person.studentId;
+  }).sort((a, b) => Number(b.group) - Number(a.group)
+    || b.date.localeCompare(a.date) || b.updated - a.updated);
+  return matches.find(entry => entry.group)?.person.instrumento || currentInstrument || matches[0]?.person.instrumento || '';
+}
+
 /** Only existing individual registrations can be added to a new ensemble. */
 export function buildEnsembleCandidates({ participants = [] } = {}) {
   const individuals = rows(participants).filter(row => row && typeof row === 'object' && !ensemble(row));

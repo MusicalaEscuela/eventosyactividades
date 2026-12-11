@@ -17,7 +17,7 @@ import { collectReusableContext, uniqueSuggestions } from "./eventos-context.js?
 import { normalizarNombre } from "./docentes-model.js";
 import { ACTIVITY_STATES, ACTIVITY_STATE_HELP, ACTIVITY_COLUMNS, ACTIVITY_RESPONSIBLE_GROUPS, normalizeActivityState } from "./actividades-model.js";
 import { buildParticipantTeacherOptions, teacherHistoryForStudent } from "./participantes-model.js";
-import { buildEnsembleCandidates, normalizeEnsembleMembers, validateEnsembleMembers, findEnsemblesForWork, buildEnsembleParticipationIndex, getParticipantEnsembles, getEffectiveParticipantWorks, getEnsemblesForParticipantWork, getIndividualSoloWorks, getParticipantDuration, buildPresentationCatalogue } from "./ensambles-model.js?v=20261028-apoyo-2";
+import { suggestedEnsembleInstrument, buildEnsembleCandidates, normalizeEnsembleMembers, validateEnsembleMembers, findEnsemblesForWork, buildEnsembleParticipationIndex, getParticipantEnsembles, getEffectiveParticipantWorks, getEnsemblesForParticipantWork, getIndividualSoloWorks, getParticipantDuration, buildPresentationCatalogue } from "./ensambles-model.js?v=20261211-instrumentos";
 import { MOMENT_PRESETS, getMomentPreset, resolveMomentType, nextMomentTitle, getMomentEnd, getNextMoment, getParticipantWorks, buildMomentPresentation, getProgrammeEnsembleWarnings } from "./programacion-model.js?v=20261028-apoyo-2";
 import {
   auth,
@@ -572,6 +572,7 @@ function listenParticipaciones() {
       });
     });
     state.participaciones = indice;
+    modalForm.querySelector('#ensembleMembersList')?.dispatchEvent(new Event('ensemble-history-ready'));
     syncDatalists();
     if (state.vistaPrincipal === "estudiantes") renderEstudiantes();
     if (modal.open && $("#pickerLista") && state.picker) { $("#pickerLista").innerHTML=renderPickerLista(); actualizarPickerPie(); }
@@ -2049,8 +2050,13 @@ function ensembleCandidateOptions(candidates) {
   return '<option value="">Elige un estudiante inscrito</option>' + candidates.map(candidate => `<option value="${escapeHtml(candidate.key)}">${escapeHtml(candidate.label)}</option>`).join('');
 }
 
-function ensembleMemberFromCandidate(candidate) {
-  return { nombre: candidate.nombre, studentId: candidate.studentId || '', participanteId: candidate.participanteId || '', instrumento: candidate.instrumento || '' };
+function ensembleMemberFromCandidate(candidate, excludeId = '') {
+  const eventId = state.selectedEventId || '';
+  const currentRows = state.childData.muestras.map(row => ({ ...row, eventoId: eventId }));
+  const currentIds = new Set(currentRows.map(row => row.id));
+  const history = state.participantesRegistrados.filter(row => row.eventoId !== eventId || !currentIds.has(row.muestraId));
+  const instrumento = suggestedEnsembleInstrument(candidate, [...history, ...currentRows], { events: state.eventos, excludeId, eventId });
+  return { nombre: candidate.nombre, studentId: candidate.studentId || '', participanteId: candidate.participanteId || '', instrumento };
 }
 
 function openEnsembleForWork(sourceId, workIndex) {
@@ -2064,7 +2070,7 @@ function openEnsembleForWork(sourceId, workIndex) {
     duracionPorObra: true, duracionesObras: [{obra:work,minutos:getWorkMinutes(source,work)}], duracionMin:getWorkMinutes(source,work),
     areaArtisticaId: source.areaArtisticaId || 'musica', modalidadPresentacionId: 'ensambles',
     docente: source.docente || '', genero: source.genero || '',
-    integrantes: [{ nombre: source.estudianteGrupo || '', studentId: source.studentId || '', participanteId: source.id, instrumento: source.instrumento || '' }]
+    integrantes: [ensembleMemberFromCandidate({ nombre: source.estudianteGrupo || '', studentId: source.studentId, participanteId: source.id, instrumento: source.instrumento })]
   });
   if (!groups.length) { create(); return; }
   setModal(`<h3>Ensamble de esta obra</h3><p>${escapeHtml(work)}</p><label>Esta obra ya tiene un ensamble<select name="ensambleExistente" required><option value="">Elige la presentación</option>${groups.map(group => `<option value="${escapeHtml(group.id)}">${escapeHtml(group.estudianteGrupo || 'Ensamble')}</option>`).join('')}<option value="nuevo">Crear otro ensamble con esta obra</option></select></label><p class="field-hint">Abre el ensamble para asignar sus integrantes. Crea otro sólo si corresponde a una presentación diferente.</p>`, 'Continuar');
@@ -2207,7 +2213,7 @@ function openChildDialog(tab, row = null) {
       refreshCandidates();
       const candidate = candidates?.find(option => option.key === choice.value);
       if (!candidate) { toast('Elige un estudiante de la lista.'); return; }
-      const next = normalizeEnsembleMembers([...ensembleMembers, ensembleMemberFromCandidate(candidate)]);
+      const next = normalizeEnsembleMembers([...ensembleMembers, ensembleMemberFromCandidate(candidate, isEdit ? row.id : '')]);
       if (next.length === ensembleMembers.length) { toast('Este estudiante ya está en el ensamble.'); return; }
       const errors = validateEnsembleMembers(next).filter(message => !message.includes('al menos dos'));
       if (errors.length) { toast(errors.join(' ')); return; }
@@ -2218,9 +2224,31 @@ function openChildDialog(tab, row = null) {
       if (!button) return;
       readMembers(); ensembleMembers.splice(Number(button.dataset.removeMember), 1); renderMembers(); refreshCandidates(); refreshWorkHints();
     });
-    list.addEventListener('input', readMembers);
+    const manuallyEdited = new Set();
+    const memberKey = member => member.participanteId || member.studentId || normalizarNombre(member.nombre);
+    list.addEventListener('input', event => {
+      if (event.target.matches('[data-member-instrument]')) {
+        manuallyEdited.add(memberKey(ensembleMembers[Number(event.target.dataset.memberInstrument)]));
+      }
+      readMembers();
+    });
+    const fillMissingInstruments = () => {
+      if (type.value !== 'Ensamble') return;
+      list.querySelectorAll('[data-member-instrument]').forEach(input => {
+        const member = ensembleMembers[Number(input.dataset.memberInstrument)];
+        if (!member || input.value.trim() || manuallyEdited.has(memberKey(member))) return;
+        const individual = state.childData.muestras.find(candidate => candidate.id === member.participanteId);
+        const suggestion = ensembleMemberFromCandidate({
+          ...member,
+          studentId: member.studentId || individual?.studentId,
+          instrumento: individual?.instrumento || ''
+        }, isEdit ? row.id : '').instrumento;
+        if (suggestion) input.value = member.instrumento = suggestion;
+      });
+    };
+    list.addEventListener('ensemble-history-ready', fillMissingInstruments);
     type.addEventListener('change', updateType);
-    renderMembers(); updateType();
+    renderMembers(); updateType(); fillMissingInstruments();
   }
 
   if (tab === "actividades") {
