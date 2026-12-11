@@ -7,6 +7,7 @@ import { createScores } from './partituras.js?v=20261016-login-fix';
 import { createStagePlots } from './stage-plots.js?v=20261029-editor-1';
 import { calculateEventAttendance } from './evento-aforo-model.js?v=20261029-aforo-1';
 import { renderEventSheet, renderAttendanceSummary, printEventSheet } from './evento-ficha.js?v=20261030-preparacion-1';
+import { isReportCancelled, printTeacherReport } from './reporte-docente.js?v=20261211';
 import { getWorkMinutes, workMinutes, formatWorkTime, workDurationReference, workDurationSummary } from './obras-duracion.js?v=20261028-apoyo-2';
 import { createAnnualSystem } from "./muestras-anual.js?v=20261204-fecha";
 import { muestrasAgenda } from "./muestras-agenda.js?v=20261205-musicalitos";
@@ -1400,7 +1401,36 @@ function eventAttendance(ctx = eventSheetContext()) {
 
 function printSelectedEventSheet() {
   if (!state.selectedEvent) return;
+  if (isReportCancelled(state.selectedEvent)) return printSelectedTeacherReport();
   if (!printEventSheet(eventSheetContext(), eventAttendance())) toast('Permite abrir la ventana para imprimir la ficha.');
+}
+
+function printSelectedTeacherReport() {
+  const ctx = eventSheetContext();
+  if (!ctx.event.id) return toast('Selecciona un evento para preparar el PDF.');
+  const cancelled = isReportCancelled(ctx.event);
+  if (!cancelled && !ctx.dataReady) {
+    return toast(ctx.readError ? 'No se pudieron cargar los datos de asistencia.' : 'Espera a que se cargue la asistencia y vuelve a intentar.');
+  }
+  const loaded = key => state.childLoaded.has(key) && !state.childLoadErrors.has(key);
+  const cancelledParticipants = new Map(ctx.participants.filter(isReportCancelled).map(row => [row.id, row]));
+  const activeParticipants = ctx.participants.filter(row => !isReportCancelled(row)).map(eventParticipant);
+  const positions = new Map((ctx.event.setlist?.orden || []).map((id, index) => [id, index]));
+  const presentations = cancelled ? [] : [...buildPresentationCatalogue(activeParticipants)]
+    .sort((a, b) => (positions.get(a.id) ?? positions.size) - (positions.get(b.id) ?? positions.size))
+    .map(row => ({ row, works: setlist.orderedWorks(row, getParticipantWorks(row)) }));
+  const program = loaded('programacion') ? [...ctx.programming]
+    .sort((a, b) => momentDay(a) - momentDay(b) || Number(!a.hora) - Number(!b.hora) || momentTimeLabel(a).localeCompare(momentTimeLabel(b)))
+    .map(row => {
+      const participant = cancelledParticipants.get(row.participanteId);
+      return participant
+        ? { estado: 'Cancelado', estudianteGrupo: participant.estudianteGrupo || row.estudianteGrupo }
+        : { ...row, time: momentTimeLabel(row) || 'Hora por definir' };
+    }) : null;
+  if (!printTeacherReport({
+    ...ctx, presentations, program, attendance: cancelled ? {} : eventAttendance(ctx),
+    scores: loaded('partituras') ? state.childData.partituras : null
+  })) toast('Permite abrir la ventana del PDF para docentes.');
 }
 
 function calculateProgress() {
@@ -3622,7 +3652,7 @@ function attachGlobalEvents() {
     state.placesDialogOpen = false;
     state.peopleDialogOpen = false;
   });
-  $("#printBtn").addEventListener("click", () => state.tab === 'ficha' && state.selectedEvent ? printSelectedEventSheet() : state.tab==='setlist'?setlist.print():window.print());
+  $("#printBtn").addEventListener("click", printSelectedTeacherReport);
   ["#searchInput", "#typeFilter", "#statusFilter"].forEach(selector => $(selector).addEventListener("input", applyFilters));
   eventDetail.addEventListener("click", event => {
     const prep=event.target.closest('[data-preparation-toggle]');
