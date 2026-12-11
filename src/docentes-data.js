@@ -2,7 +2,7 @@ import { normalizeTeacherWorks } from './docentes-obras.js?v=20261017-integracio
 import {
   firebaseConfig, initializeApp, getFirestore,
   collection, doc, getDocFromServer, getDocsFromServer,
-  writeBatch, runTransaction, serverTimestamp
+  writeBatch, runTransaction, serverTimestamp, onSnapshot
 } from './firebase-config.js?v=20261011-docentes';
 
 // A separate app has its own auth storage key. Teacher writes remain public
@@ -20,6 +20,13 @@ export const PRESENTACION_LIMITES = {
 const TOKEN_RE = /^[a-f0-9]{64}$/;
 const ID_RE = /^[A-Za-z0-9_-]{1,100}$/;
 const AREAS = ['musica', 'danza', 'teatro', 'artes-plasticas'];
+
+export function listenTeacherProgramme(token, update, failed) {
+  if (!TOKEN_RE.test(token || '')) return null;
+  return onSnapshot(doc(db, 'fichasDocentes', token, 'consulta', 'programa'), { includeMetadataChanges: true }, snapshot => {
+    if (!snapshot.metadata?.fromCache) update(snapshot.exists() ? snapshot.data().presentaciones : null);
+  }, failed);
+}
 
 function error(code, message) {
   const e = new Error(message);

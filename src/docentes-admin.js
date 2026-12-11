@@ -1,12 +1,13 @@
 import { teacherWorks, normalizeTeacherWorks } from './docentes-obras.js?v=20261017-integracion';
 import { getWorkMinutes, workDurationReference } from './obras-duracion.js?v=20261016-tiempo-por-obra';
 import { buildEnsembleParticipationIndex, getEnsemblesForParticipantWork } from './ensambles-model.js?v=20261016-tiempo-por-obra';
-import { db, collection, doc, getDocFromServer, getDocsFromServer, onSnapshot, query, where, updateDoc, serverTimestamp, Timestamp, runTransaction } from './firebase-config.js?v=20261011-docentes';
+import { db, collection, doc, getDocFromServer, getDocsFromServer, onSnapshot, query, where, updateDoc, serverTimestamp, Timestamp, runTransaction, writeBatch } from './firebase-config.js?v=20261011-docentes';
 import { loadFicha, fichaUrl, permanentTeacherUrl, timestampMillis, canEditFicha } from './docentes-data.js?v=20261203-permanente';
 import { teacherOpeningDate } from './docentes-ventana.js';
 import { coincidenciasPresentacion, validarFichaParaConfirmar, muestraDesdeFicha, instruccionesDocentes, normalizarNombre, nombresPresentacion } from './docentes-model.js?v=20261028-guiado';
 import { buildTeacherOptions } from './eventos-context.js?v=20261017-personas';
 import { buildTeacherPreload, preloadMatchesPresentation, samePreload, planMissingPresentations } from './docentes-preload.js?v=20261203-docentes';
+import { buildTeacherProgramme } from './docentes-programa.js?v=20261211';
 
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;', "'":'&#39;' }[c]));
 const camposInstruccion = { preparacion:'Preparación', entrada:'Entrada a escena', inicio:'Señal de inicio', acompanamiento:'Acompañamiento', cierre:'Cierre', observaciones:'Observaciones' };
@@ -42,17 +43,48 @@ function teacherWorkChanges(target,proposed,overwrite,rows,eventId){
 
 export function createTeacherAdmin({ user, people, teacherCandidates = people, students, annual, setModal, modalForm, modal, toast }) {
   let root, event, config = null, fichas = [], unsubs = [], opened = false, error = '', ready = false, generation = 0, preparing = false, prepareMessage = '';
+  let participants = null, fichasReady = false, programmeSignature = '', programmeWrites = Promise.resolve();
   function stop() { generation++; unsubs.forEach(fn => fn()); unsubs = []; event = null; root = null; fichas = []; config = null; ready = false; preparing = false; prepareMessage = ''; }
-  function mount(element, selectedEvent) {
+  function syncProgramme() {
+    if (!participants || !config || !fichasReady || !user()?.email) return;
+    const tokens = fichas.filter(ficha => config.docentes?.[ficha.docenteId] && config.fichasPrivadasPreparadas?.includes(ficha.docenteId))
+      .map(ficha => ficha.token).sort();
+    if (!tokens.length) { programmeSignature = ''; return; }
+    const presentaciones = buildTeacherProgramme(event, participants, fichas);
+    const signature = JSON.stringify([tokens, presentaciones]);
+    if (programmeSignature === signature) return;
+    programmeSignature = signature;
+    const version = generation;
+    programmeWrites = programmeWrites.then(async () => {
+      if (generation !== version || programmeSignature !== signature) return;
+      const refs = tokens.map(token => doc(db, 'fichasDocentes', token, 'consulta', 'programa'));
+      const changed = (await Promise.all(refs.map(ref => getDocFromServer(ref))))
+        .filter(snapshot => JSON.stringify(snapshot.data()?.presentaciones) !== JSON.stringify(presentaciones));
+      if (generation !== version || programmeSignature !== signature) return;
+      for (let offset = 0; offset < changed.length; offset += 400) {
+        const batch = writeBatch(db);
+        changed.slice(offset, offset + 400).forEach(snapshot => batch.set(snapshot.ref, { presentaciones }));
+        await batch.commit();
+      }
+    }).catch(error => {
+      if (generation !== version || programmeSignature !== signature) return;
+      programmeSignature = '';
+      console.error('No se pudo actualizar el programa docente.', error);
+    });
+  }
+  function mount(element, selectedEvent, selectedParticipants = null) {
     opened = root?.querySelector('details')?.open || false;
     root = element;
+    participants = selectedParticipants;
     if (!root) return;
     if (event?.id !== selectedEvent.id) {
       generation++; unsubs.forEach(fn => fn()); unsubs = []; event = selectedEvent; ready = false; error = ''; config = null; fichas = []; preparing = false; prepareMessage = '';
-      unsubs.push(onSnapshot(doc(db, 'convocatoriasDocentes', event.id), s => { config = s.exists() ? s.data() : null; ready = true; render(); }, e => { error = e.message; render(); }));
-      unsubs.push(onSnapshot(query(collection(db, 'fichasDocentes'), where('eventoId', '==', event.id)), s => { fichas = s.docs.map(d => ({ token: d.id, ...d.data() })).filter(f => !f.revocada).sort((a,b) => a.docenteNombre.localeCompare(b.docenteNombre)); render(); }, e => { error = e.message; render(); }));
+      fichasReady = false; programmeSignature = '';
+      unsubs.push(onSnapshot(doc(db, 'convocatoriasDocentes', event.id), s => { config = s.exists() ? s.data() : null; ready = true; render(); syncProgramme(); }, e => { error = e.message; config = null; render(); }));
+      unsubs.push(onSnapshot(query(collection(db, 'fichasDocentes'), where('eventoId', '==', event.id)), s => { fichas = s.docs.map(d => ({ token: d.id, ...d.data() })).filter(f => !f.revocada).sort((a,b) => a.docenteNombre.localeCompare(b.docenteNombre)); fichasReady = true; render(); syncProgramme(); }, e => { error = e.message; fichasReady = false; render(); }));
     } else event = selectedEvent;
     render();
+    syncProgramme();
   }
   async function copy(value, active = () => true) { try { await navigator.clipboard.writeText(value); if (active()) toast('Enlace copiado.'); } catch { if (active()) setModal(`<h3>Copiar enlace</h3><label>Enlace<input readonly value="${esc(value)}" /></label>`, null); } }
   const publicUrl = () => { const u = new URL('docentes.html', location.href); u.searchParams.set('evento', event.id); return u.href; };

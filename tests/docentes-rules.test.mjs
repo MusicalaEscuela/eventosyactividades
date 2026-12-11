@@ -103,6 +103,16 @@ await expect(commit(initial(tokenA, parent(), [presentation()])), 200, 'atomic a
 await expect(request(`${catalogPath}/reservas/prof1`), 403, 'reservation cannot be read publicly');
 await expect(request(parentPath(tokenA)), 200, 'known bearer can read own ficha');
 await expect(request(`${parentPath(tokenA)}/presentaciones`), 200, 'known bearer can list own presentations');
+const programmePath = token => `${parentPath(token)}/consulta/programa`;
+const programme = { presentaciones: [{ nombre: 'Estudiante', obras: ['Obra'], turno: 1 }] };
+await expect(set(programmePath(tokenA), programme), 200, 'coordination seeds sanitized programme');
+await expect(request(programmePath(tokenA)), 403, 'unprepared public intake token cannot read programme');
+catalog = { ...catalog, fichasPrivadasPreparadas: ['prof1'] };
+await expect(set(catalogPath, catalog), 200, 'coordination prepares private link');
+assert.deepEqual(await read(programmePath(tokenA)), programme);
+await expect(set(programmePath(tokenA), programme, null), 403, 'bearer cannot change programme');
+await expect(request(programmePath(tokenB)), 403, 'unrelated token cannot read programme');
+await expect(request(`${parentPath(tokenA)}/consulta`), 403, 'programme collection cannot be listed');
 await expect(commit(initial(tokenB, parent(), [presentation()])), 403, 'same teacher second ficha denied atomically');
 await expect(request(parentPath(tokenB), 'GET', admin), 404, 'denied duplicate wrote no parent');
 

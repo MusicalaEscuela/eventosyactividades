@@ -12,7 +12,7 @@ import { getWorkMinutes, workMinutes, formatWorkTime, workDurationReference, wor
 import { createAnnualSystem } from "./muestras-anual.js?v=20261204-fecha";
 import { muestrasAgenda } from "./muestras-agenda.js?v=20261205-musicalitos";
 import { eventTitle, isShowcase } from "./evento-titulo.js";
-import { createTeacherAdmin } from "./docentes-admin.js?v=20261203-permanente";
+import { createTeacherAdmin } from "./docentes-admin.js?v=20261211-programa";
 import { teacherOpeningDate } from "./docentes-ventana.js";
 import { collectReusableContext, uniqueSuggestions } from "./eventos-context.js?v=20261017-personas";
 import { normalizarNombre } from "./docentes-model.js";
@@ -1606,7 +1606,7 @@ function renderDetail() {
     if (group) openChildDialog('muestras', group);
   }));
   attachBoardDragAndDrop();
-  teacherAdmin.mount($("#teacherAdminPanel"), evento);
+  teacherAdmin.mount($("#teacherAdminPanel"), evento, state.childLoaded.has('muestras') && !state.childLoadErrors.has('muestras') ? state.childData.muestras : null);
   if (state.tab === "setlist") setlist.mount(eventDetail);
   if (state.tab === "rider") stagePlots.mount($("#stagePlotsPanel"));
   if (state.tab === "partituras") scores.mount(eventDetail);

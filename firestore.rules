@@ -50,6 +50,13 @@ service cloud.firestore {
         && get(docenteParentPath(token)).data.revocada == false;
     }
 
+    function docenteCatalogueAllows(data, token) {
+      let catalogue = get(docenteCatalogPath(data.eventoId)).data;
+      return data.docenteId in catalogue.get('docentes', {})
+        && data.docenteId in catalogue.get('fichasPrivadasPreparadas', [])
+        && get(/databases/$(database)/documents/convocatoriasDocentes/$(data.eventoId)/reservas/$(data.docenteId)).data.fichaToken == token;
+    }
+
     function docenteWindow(data) {
       let catalog = get(docenteCatalogPath(data.eventoId)).data;
       let event = /databases/$(database)/documents/eventos/$(data.eventoId);
@@ -191,6 +198,15 @@ service cloud.firestore {
       allow delete: if isAdmin();
       allow create: if googleUser() || docenteParentCreate(token);
       allow update: if googleUser() || docenteParentUpdate(token);
+
+      match /consulta/programa {
+        allow get: if googleUser() || docenteActive(token)
+          && docenteCatalogueAllows(get(docenteParentPath(token)).data, token);
+        allow create, update: if googleUser() && docenteActive(token)
+          && request.resource.data.keys().hasOnly(['presentaciones'])
+          && request.resource.data.presentaciones is list;
+        allow delete: if googleUser();
+      }
 
       match /presentaciones/{presentacionId} {
         allow get, list: if googleUser() || docenteActive(token);

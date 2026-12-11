@@ -28,7 +28,7 @@ function value(ref){
   return {docs:paths.map(snap)};
 }
 function emit(){sessionStorage.setItem('annual-test-store',JSON.stringify([...records]));listeners.forEach(l=>l.fn(value(l.ref)));}
-export function onSnapshot(ref,fn){const l={ref,fn};listeners.add(l);queueMicrotask(()=>{if(listeners.has(l))fn(value(ref));});return()=>listeners.delete(l);}
+export function onSnapshot(ref,opts,callback){const fn=typeof opts==='function'?opts:callback;const l={ref,fn};listeners.add(l);queueMicrotask(()=>{if(listeners.has(l))fn(value(ref));});return()=>listeners.delete(l);}
 export const serverTimestamp=()=>({seconds:Math.floor(Date.now()/1000)});
 export const getDocs=async ref=>value(ref);
 export const getDoc=async ref=>snap(ref.path);

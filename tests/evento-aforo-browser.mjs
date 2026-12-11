@@ -15,7 +15,7 @@ page.on('dialog',dialog=>dialog.accept());
 // The existing adapter predates batch.update, used by the event editor for flat fields.
 const fixture=(await readFile(fileURLToPath(new URL('./firebase-mock.js',import.meta.url)),'utf8'))
   .replace('export const writeBatch=()=>{const pending=[];return {','export const writeBatch=()=>{const pending=[];return {update:(ref,data)=>pending.push([ref,data,{merge:true}]),')
-  .replace("export function onSnapshot(ref,fn){const l={ref,fn};listeners.add(l);queueMicrotask(()=>{if(listeners.has(l))fn(value(ref));});return()=>listeners.delete(l);}",`export function onSnapshot(ref,fn,onError){
+  .replace(/^export function onSnapshot.*$/m,`export function onSnapshot(ref,fn,onError){
     if(window.aforoDeniedPaths?.includes(ref.path)){
       queueMicrotask(()=>onError?.(Object.assign(new Error('Simulated denied attendance read'),{code:'permission-denied'})));
       return()=>{};

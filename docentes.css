@@ -132,3 +132,8 @@
 .docentes-agenda-item h3,
 .docentes-agenda-item p { margin: 0 0 4px; }
 .docentes-agenda-item .btn { flex-shrink: 0; }
+
+.docentes-programme-table { width: 100%; border-collapse: collapse; margin-top: .75rem; table-layout: fixed; }
+.docentes-programme-table th, .docentes-programme-table td { text-align: left; vertical-align: top; padding: .6rem .45rem; border-bottom: 1px solid #e3dbea; overflow-wrap: anywhere; }
+.docentes-programme-table thead th { color: #4a277a; background: #f5effa; }
+.docentes-programme-table thead th:first-child:nth-last-child(3) { width: 5.5rem; }

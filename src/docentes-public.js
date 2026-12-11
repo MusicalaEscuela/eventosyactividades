@@ -17,13 +17,39 @@ function executionFields(data,index){
 }
 import {
   listConvocatorias, getConvocatoria, loadFicha, saveFicha, fichaUrl, teacherAgendaUrl, permanentTeacherUrl, loadTeacherAgenda,
-  canEditFicha, validateFichaInput, PRESENTACION_LIMITES
-} from './docentes-data.js?v=20261203-permanente';
+  canEditFicha, validateFichaInput, PRESENTACION_LIMITES, listenTeacherProgramme
+} from './docentes-data.js?v=20261211-programa';
 import { normalizarNombre } from './docentes-model.js?v=20261028-guiado';
 
 const app = document.getElementById('docentesApp');
 const storageKey = 'musicala.eventos.fichas-docentes.v1';
 const state = { convocatorias: [], convocatoria: null, ficha: null, token: null, revision: 0, busy: false, dirty: false, pendingRecovery: false, presentations: [], localLinks: readLocalLinks() };
+let programmeToken, stopProgramme, programmeMarkup;
+
+function showProgramme(token) {
+  if (programmeToken !== token) {
+    stopProgramme?.();
+    stopProgramme = null;
+    programmeToken = token;
+    programmeMarkup = '<p class="docentes-help">Cargando presentaciones…</p>';
+    if (token) {
+      const update = markup => {
+        if (programmeToken !== token) return;
+        programmeMarkup = markup;
+        const area = app.querySelector('#teacherProgramme');
+        if (area) area.innerHTML = markup;
+      };
+      stopProgramme = listenTeacherProgramme(token, rows => {
+        if (!Array.isArray(rows)) return update('<p class="docentes-help">El programa todavía está por publicar.</p>');
+        if (!rows.length) return update('<p class="docentes-help">Aún no hay presentaciones confirmadas.</p>');
+        const ordered = rows.some(row => Number.isInteger(row.turno));
+        update(`<table class="docentes-programme-table"><thead><tr>${ordered ? '<th scope="col">Turno</th>' : ''}<th scope="col">Estudiante o grupo</th><th scope="col">Obra</th></tr></thead><tbody>${rows.map(row => `<tr>${ordered ? `<td>${esc(row.turno ?? 'Por definir')}</td>` : ''}<th scope="row">${esc(row.nombre)}</th><td>${row.obras?.length ? row.obras.map(esc).join('<br>') : 'Por definir'}</td></tr>`).join('')}</tbody></table>`);
+      }, () => update('<p class="docentes-help">El programa está disponible desde el enlace privado habilitado por coordinación.</p>'));
+    }
+  }
+  const area = app.querySelector('#teacherProgramme');
+  if (area && token) area.innerHTML = programmeMarkup;
+}
 const agendaTokens = [...new Set((new URLSearchParams(location.hash.slice(1)).get('fichas') || '').split(','))]
   .filter(token => /^[a-f0-9]{64}$/.test(token));
 const permanentAgenda = new URLSearchParams(location.hash.slice(1)).get('agenda');
@@ -106,6 +132,7 @@ function updatePreparedGuidance(convocatoria, docenteId) {
 }
 
 function renderStart(notice = '') {
+  showProgramme(null);
   const openEvents = state.convocatorias.filter(windowOpen);
   state.ficha = null;
   state.token = null;
@@ -424,6 +451,7 @@ function readonlyReason() {
 
 function renderForm(savedMessage = '', showPrivateLink = false) {
   const expanded = [...app.querySelectorAll('[data-presentation][open]')].map(card => card.dataset.presentation);
+  const programmeOpen = app.querySelector('#teacherProgramme')?.parentElement.open;
   const ficha = state.ficha;
   const convocatoria = state.convocatoria;
   const editable = canEditFicha(ficha, convocatoria);
@@ -437,7 +465,7 @@ function renderForm(savedMessage = '', showPrivateLink = false) {
     ${ficha.comentarioCoordinacion ? `<div class="docentes-note" data-tone="warning"><p><strong>Comentario de coordinación</strong></p><p>${esc(ficha.comentarioCoordinacion).replace(/\n/g, '<br>')}</p></div>` : ''}
     <div class="docentes-actions docentes-no-print"><button type="button" id="newFormBtn" class="btn btn-light">${hasAgenda ? 'Mis muestras' : 'Ver otras muestras'}</button><button type="button" id="printFichaBtn" class="btn btn-light">Imprimir ficha / PDF</button></div>
     <p class="docentes-print-only"><strong>Estado:</strong> ${esc(ficha.estado)}${ficha.updatedAt ? ` · Guardada: ${esc(dateText(ficha.updatedAt))}` : ''}</p>
-  </section>${state.token ? renderPrivateLink(showPrivateLink) : ''}
+  </section>${state.token ? `${renderPrivateLink(showPrivateLink)}<details class="docentes-card docentes-no-print"${programmeOpen ? ' open' : ''}><summary><strong>Presentaciones confirmadas de esta muestra</strong></summary><div id="teacherProgramme" aria-live="polite"></div></details>` : ''}
   <form id="teacherForm" novalidate><fieldset id="editableFields">
     <section class="docentes-card"><div class="docentes-section-title"><h2>Estudiantes y presentaciones</h2><button type="button" id="addPresentationBtn" class="btn btn-light docentes-no-print">+ Agregar otro</button></div>
       <div id="presentationsList">${state.presentations.map(presentationHtml).join('')}</div>
@@ -452,6 +480,7 @@ function renderForm(savedMessage = '', showPrivateLink = false) {
     </div></details></section>
   </fieldset><section class="docentes-savebar docentes-no-print" aria-label="Guardar formato"><p id="saveStatus" class="docentes-save-status" role="status" aria-live="polite" data-tone="${savedMessage ? 'success' : ''}">${esc(savedMessage || (editable ? state.token ? 'Ficha cargada desde el servidor. Puedes continuar llenándola.' : 'Aún no guardaste esta ficha. El enlace privado se crea al guardar.' : readonlyReason()))}</p><div id="saveErrorAction" class="hidden docentes-error-action"></div><div class="docentes-actions"><button type="button" id="saveDraftBtn" class="btn btn-light"${editable ? '' : ' disabled'}>Guardar borrador</button><button type="submit" id="submitFichaBtn" class="btn btn-primary"${editable ? '' : ' disabled'}>Enviar a coordinación</button></div><p class="docentes-help">Guardar borrador permite continuar después. Envía a coordinación cuando la ficha esté lista para revisar.</p></section></form>${footer}`;
   setEditable(editable);
+  showProgramme(state.token);
   bindForm();
   updateAttendanceDetails();
   for (const index of expanded) {
@@ -746,6 +775,7 @@ function navigateToToken(token) {
 }
 
 async function openAgenda() {
+  showProgramme(null);
   state.busy = true;
   app.innerHTML = `${brand}<section class="docentes-card" aria-live="polite"><p>Cargando tus muestras…</p></section>`;
   let entries;
@@ -790,6 +820,7 @@ async function openAgenda() {
 }
 
 async function openToken(token) {
+  showProgramme(null);
   state.busy = true;
   app.innerHTML = `${brand}<section class="docentes-card" aria-live="polite"><p>Cargando tu ficha desde el servidor…</p></section>`;
   try {
